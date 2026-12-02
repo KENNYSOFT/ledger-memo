@@ -129,7 +129,7 @@ curl -sf -b "$COOKIES" -X POST -H "X-XSRF-TOKEN: $CSRF" "$BASE/api/entries/$ID/r
 curl -sf -b "$COOKIES" "$BASE/api/hints" | grep -q '"categories"' || fail "힌트 조회가 실패했다"
 
 # 첨부 업로드/조회. 목록이 대표 썸네일 id 를 돌려주는지까지 본다.
-# 원본과 썸네일을 함께 올린다 (클라이언트가 Canvas 로 만들어 보내는 것과 같은 형태).
+# 원본 파일과 썸네일을 함께 올린다 (클라이언트가 썸네일만 Canvas 로 만들어 보내는 것과 같은 형태).
 # 아래는 1x1 흰 픽셀 PNG 69바이트다. 이스케이프로 쓰면 셸에 따라 깨지므로 base64 로 둔다.
 PNG=$(mktemp --suffix=.png)
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' \

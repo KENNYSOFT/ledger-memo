@@ -10,8 +10,24 @@
 const PARSE_DEBOUNCE_MS = 300;
 const QUEUE_KEY = 'ledger-memo.queue';
 const THUMB_MAX_EDGE = 320;
-const PHOTO_MAX_EDGE = 1600;
-const PHOTO_QUALITY = 0.82;
+/** 업로드 한도. spring.servlet.multipart.max-file-size 와 맞춘다 (application.yml). */
+const UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * 원본 바이트를 그대로 보존하는 형식. PC 에서 붙여넣는 스크린샷이 PNG 라 여기 해당한다.
+ * JPEG 로 다시 인코딩하면 글자가 뭉개진다.
+ */
+const PRESERVED_TYPES = {
+  'image/png': 'png',
+};
+/**
+ * 그 밖의 형식을 다시 인코딩할 기준. 카메라 사진 원본을 그대로 두면 저장량이 커져서
+ * 원본 해상도에 가깝게 줄이고, 그래도 업로드 한도를 넘을 때만 다음 단계로 내려간다.
+ */
+const REENCODE_ATTEMPTS = [
+  { maxEdge: 4096, quality: 0.9 },
+  { maxEdge: 2560, quality: 0.9 },
+  { maxEdge: 1600, quality: 0.9 },
+];
 
 /** 저장 버튼을 누르기 전까지 들고 있는 사진들. */
 let pendingPhotos = [];
@@ -213,8 +229,10 @@ function schedulePreview() {
 }
 
 /**
- * 사진을 캔버스로 축소한다. 서버는 이미지 처리를 하지 않으므로 원본 축소와 썸네일 생성이
- * 모두 클라이언트 몫이다 (DESIGN.md 1.4).
+ * 사진을 캔버스로 줄여 JPEG 로 다시 인코딩한다.
+ *
+ * 썸네일과, 원본을 그대로 올릴 수 없을 때의 대체본에 쓴다. 서버는 이미지 처리를 하지
+ * 않으므로 이 일은 클라이언트 몫이다 (DESIGN.md 1.4).
  */
 function resize(file, maxEdge, quality) {
   return new Promise((resolve, reject) => {
@@ -226,7 +244,11 @@ function resize(file, maxEdge, quality) {
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(image.width * scale);
       canvas.height = Math.round(image.height * scale);
-      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      const context = canvas.getContext('2d');
+      // 투명한 PNG 를 JPEG 으로 인코딩하면 투명한 곳이 검게 남는다. 종이처럼 흰 바탕을 깐다.
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
       canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('toBlob 실패'))), 'image/jpeg', quality);
     };
     image.onerror = () => {
@@ -237,19 +259,62 @@ function resize(file, maxEdge, quality) {
   });
 }
 
-async function addPhotos(files) {
+/**
+ * 서버로 보낼 사진을 고른다.
+ *
+ * PNG 는 받은 바이트를 그대로 올린다. PC 에서 붙여넣는 스크린샷이 PNG 이고, JPEG 로 다시
+ * 인코딩하면 글자가 뭉개지기 때문이다. 그 밖의 형식은 원본을 그대로 두면 저장량이 커지므로
+ * 원본 해상도에 가깝게 다시 인코딩하고, 업로드 한도를 넘으면 단계적으로 더 줄인다.
+ * 서버는 여전히 이미지를 처리하지 않는다.
+ */
+async function prepareFull(file) {
+  const type = (file.type || '').toLowerCase();
+  const extension = PRESERVED_TYPES[type];
+  if (extension && file.size <= UPLOAD_MAX_BYTES) {
+    return { blob: file, name: `photo.${extension}` };
+  }
+  for (const attempt of REENCODE_ATTEMPTS) {
+    const blob = await resize(file, attempt.maxEdge, attempt.quality);
+    if (blob.size <= UPLOAD_MAX_BYTES) {
+      return { blob, name: 'photo.jpg' };
+    }
+  }
+  throw new Error('사진 용량이 너무 큽니다');
+}
+
+/**
+ * 사진들을 처리해 업로드할 목록으로 만든다.
+ *
+ * 처리에 실패한 파일은 건너뛰고 토스트로 알린다. 목록을 전역에 바로 쌓지 않는 이유는
+ * 작성 화면의 대기 사진이 상세 기록에 붙는 일을 막기 위해서다.
+ */
+async function preparePhotos(files) {
+  const photos = [];
   for (const file of files) {
     try {
       const [full, thumb] = await Promise.all([
-        resize(file, PHOTO_MAX_EDGE, PHOTO_QUALITY),
+        prepareFull(file),
         resize(file, THUMB_MAX_EDGE, 0.7),
       ]);
-      pendingPhotos.push({ full, thumb, shotAt: new Date(file.lastModified).toISOString() });
+      photos.push({
+        blob: full.blob,
+        name: full.name,
+        thumb,
+        shotAt: new Date(file.lastModified).toISOString(),
+      });
     } catch (error) {
       toast(`사진을 처리하지 못했습니다: ${error.message}`);
     }
   }
+  return photos;
+}
+
+/** 방금 처리한 사진을 작성 화면의 대기 목록에 더한다. 처리된 장수를 돌려준다. */
+async function addPhotos(files) {
+  const photos = await preparePhotos(files);
+  pendingPhotos.push(...photos);
   renderPendingThumbs();
+  return photos.length;
 }
 
 function renderPendingThumbs() {
@@ -267,14 +332,57 @@ function renderPendingThumbs() {
   });
 }
 
-async function uploadPhotos(entryId) {
-  for (const photo of pendingPhotos) {
+/** 사진들을 순서대로 올리고, 서버가 돌려준 첨부 정보를 모아 반환한다. */
+async function uploadPhotos(entryId, photos) {
+  const uploaded = [];
+  for (const photo of photos) {
     const form = new FormData();
-    form.append('file', photo.full, 'photo.jpg');
+    form.append('file', photo.blob, photo.name);
     form.append('thumb', photo.thumb, 'thumb.jpg');
     if (photo.shotAt) form.append('shotAt', photo.shotAt);
-    await api(`/api/entries/${entryId}/attachments`, { method: 'POST', body: form });
+    uploaded.push(await api(`/api/entries/${entryId}/attachments`, { method: 'POST', body: form }));
   }
+  return uploaded;
+}
+
+// --- 클립보드 이미지 --------------------------------------------------------
+
+/**
+ * 붙여넣기한 이미지를 골라낸다.
+ *
+ * PC 에서 스크린샷을 찍어 바로 붙이는 흐름을 위해 둔다. 텍스트가 함께 들어 있으면 글을
+ * 붙여넣으려는 것이므로 가로채지 않고 브라우저에 맡긴다.
+ */
+function pastedImages(event) {
+  const data = event.clipboardData;
+  if (!data) return [];
+  const files = [...data.items]
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  return data.getData('text/plain') ? [] : files;
+}
+
+/**
+ * 작성 중이거나 상세를 열어둔 상태에서 붙여넣은 이미지를 첨부로 받는다.
+ *
+ * 상세는 저장 버튼을 기다리지 않고 곧바로 서버에 붙이고, 작성 화면은 저장할 때 함께 올린다.
+ */
+async function onPaste(event) {
+  const files = pastedImages(event);
+  if (files.length === 0) return;
+
+  if (!$('detail').hidden) {
+    event.preventDefault();
+    await addPhotosToDetail(files);
+    return;
+  }
+  // 목록이나 임포트 화면에서 붙여넣는 것은 검색어나 원문 입력이다. 작성 화면에서만 받는다.
+  if ($('view-write').hidden) return;
+
+  event.preventDefault();
+  const added = await addPhotos(files);
+  if (added > 0) toast(`사진 ${added}장을 첨부했습니다`);
 }
 
 async function save() {
@@ -287,7 +395,7 @@ async function save() {
   $('btn-save').disabled = true;
   try {
     const entry = await api('/api/entries', json('POST', { rawText: text || null, attachmentOnly: !text }));
-    await uploadPhotos(entry.id);
+    await uploadPhotos(entry.id, pendingPhotos);
     resetForm();
     toast('저장했습니다');
     await refreshLists();
@@ -756,6 +864,38 @@ async function loadPersonOptions() {
   }
 }
 
+/**
+ * 상세 화면에서 고른 사진과 붙여넣은 사진을 곧바로 서버에 붙인다.
+ *
+ * 저장 버튼을 기다리지 않는다. 상세는 이미 저장된 기록을 보강하는 화면이라 사진도 바로
+ * 반영되는 편이 자연스럽다.
+ */
+async function addPhotosToDetail(files) {
+  const photos = await preparePhotos(files);
+  // 처리에 실패한 파일은 preparePhotos 가 이미 알렸다. 올릴 것이 없으면 안내를 겹치지 않는다.
+  if (photos.length === 0) return;
+
+  try {
+    const hadPhotos = detailEntry.attachments.length > 0;
+    const uploaded = await uploadPhotos(detailEntry.id, photos);
+    // 시트를 다시 그리면 저장하지 않은 입력이 사라진다. 방금 올린 첨부만 화면에 덧붙인다.
+    detailEntry.attachments.push(...uploaded);
+    const container = $('d-photos');
+    if (!hadPhotos) container.innerHTML = '';
+    uploaded.forEach((attachment) => {
+      const img = document.createElement('img');
+      img.src = `/api/attachments/${attachment.id}?thumb=true`;
+      img.alt = '첨부';
+      img.dataset.view = attachment.id;
+      container.appendChild(img);
+    });
+    await refreshLists();
+    toast('사진을 추가했습니다');
+  } catch (error) {
+    toast(`사진 업로드 실패: ${error.message}`);
+  }
+}
+
 function bindDetailEvents() {
   $('d-add-item').onclick = () => {
     const container = $('d-items');
@@ -774,18 +914,7 @@ function bindDetailEvents() {
   $('d-photo-input').onchange = async (event) => {
     const files = [...event.target.files];
     event.target.value = '';
-    await addPhotos(files);
-    // 상세에서는 곧바로 서버에 붙인다. 저장 버튼을 기다리지 않는다.
-    try {
-      await uploadPhotos(detailEntry.id);
-      pendingPhotos = [];
-      renderPendingThumbs();
-      await openDetail(detailEntry.id);
-      await refreshLists();
-      toast('사진을 추가했습니다');
-    } catch (error) {
-      toast(`사진 업로드 실패: ${error.message}`);
-    }
+    await addPhotosToDetail(files);
   };
 
   $('d-photos').onclick = handleThumbClick;
@@ -979,6 +1108,8 @@ function init() {
       event.target.value = '';
     };
   });
+  // PC 에서 스크린샷을 찍어 바로 붙여넣을 수 있게 한다. 작성 화면과 상세에서만 받는다.
+  document.addEventListener('paste', onPaste);
 
   $('list').addEventListener('click', onListClick);
   $('recent').addEventListener('click', (event) => {
