@@ -385,7 +385,27 @@ async function onPaste(event) {
   if (added > 0) toast(`사진 ${added}장을 첨부했습니다`);
 }
 
+/**
+ * 입력창에서 저장을 부르는 단축키인지 판정한다.
+ *
+ * Enter 는 줄바꿈으로 남기고 Ctrl+Enter(mac 은 Cmd+Enter)만 저장으로 쓴다.
+ * 한글 조합 중이면 조합 확정 Enter 와 겹치므로 저장하지 않는다.
+ */
+function isSaveShortcut(event) {
+  return event.key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey);
+}
+
+function onLineKeydown(event) {
+  if (!isSaveShortcut(event)) return;
+  // 저장으로 쓰는 조합이므로 브라우저 기본 동작(줄바꿈)을 막는다.
+  event.preventDefault();
+  save();
+}
+
 async function save() {
+  // 단축키를 연달아 눌렀을 때 두 번 저장하지 않는다. 저장 버튼도 같은 상태를 쓴다.
+  if ($('btn-save').disabled) return;
+
   const text = $('line').value.trim();
   if (!text && pendingPhotos.length === 0) {
     toast('한 줄 입력이나 사진 중 하나는 필요합니다');
@@ -1095,6 +1115,7 @@ function init() {
   });
 
   $('line').addEventListener('input', schedulePreview);
+  $('line').addEventListener('keydown', onLineKeydown);
   $('btn-save').onclick = save;
 
   // 촬영은 카메라를 바로 열고(capture), 갤러리는 기기의 선택 화면을 띄운다.
