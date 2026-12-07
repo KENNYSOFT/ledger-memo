@@ -169,7 +169,10 @@
   .sheet[hidden] { display: none; }
   .sheet-inner {
     background: var(--bg); width: 100%; max-width: 720px;
-    max-height: 92vh; overflow-y: auto;
+    /* max-height: 92vh 로 두면 모바일 브라우저 UI 가 보이는 동안 vh 가 실제 보이는 높이보다
+       커져, 시트 윗부분(헤더와 닫기 버튼)이 화면 밖으로 밀려난다. 부모(.sheet)는 화면에 고정된
+       실제 영역이므로 그 높이를 기준으로 자른다. */
+    max-height: 92%; overflow-y: auto;
     border-radius: 14px 14px 0 0;
     /* 위쪽 여백은 헤더가 직접 가진다. 여기에 padding-top 을 두면 헤더가 top:0 에 붙었을 때
        그 위 여백으로 내용이 지나가 비쳐 보인다. */
