@@ -118,9 +118,11 @@ class EntryService(
 
         val parsed = parse(request.rawText)
         val entry = Entry(
-            occurredOn = request.occurredOn ?: parsed.occurredOn,
-            occurredAt = request.occurredAt
-                ?: parsed.occurredAt
+            // 원문에 적힌 날짜/시각이 우선한다. 요청 값은 원문이 정하지 않은 부분만 채운다
+            // (첨부 사진의 촬영 시각이나 파일 시각으로 기록 시각을 정하는 경로).
+            occurredOn = if (parsed.dateSpecified) parsed.occurredOn else request.occurredOn ?: parsed.occurredOn,
+            occurredAt = parsed.occurredAt
+                ?: request.occurredAt
                 ?: if (fillMissingTime) LocalTime.now(clock).withSecond(0).withNano(0) else null,
             rawText = request.rawText?.takeIf { it.isNotBlank() },
             place = request.place ?: parsed.place,

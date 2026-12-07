@@ -31,6 +31,10 @@ const REENCODE_ATTEMPTS = [
 
 /** 저장 버튼을 누르기 전까지 들고 있는 사진들. */
 let pendingPhotos = [];
+/** 사진마다 붙이는 식별자. 시각 라디오의 키로 쓴다. */
+let nextPhotoId = 1;
+/** 기록 시각으로 쓸 사진 시각 후보의 키. 사진 목록이 바뀌면 유효한 값으로 다시 맞춘다. */
+let selectedTimeKey = null;
 let parseTimer = null;
 let lastParsed = null;
 
@@ -283,6 +287,111 @@ async function prepareFull(file) {
 }
 
 /**
+ * JPEG 의 EXIF 에서 촬영 시각(DateTimeOriginal)을 읽는다.
+ *
+ * 브라우저는 파일의 생성 시각을 주지 않고 lastModified 만 준다. 카메라 사진은 EXIF 에
+ * 촬영 시각이 있으므로 그 값을 쓴다. EXIF 가 없거나 JPEG 가 아니면 null 이다.
+ */
+async function readExifShotAt(file) {
+  const type = (file.type || '').toLowerCase();
+  if (type !== 'image/jpeg' && type !== 'image/jpg') return null;
+  try {
+    // EXIF 는 APP1 한 세그먼트(최대 64KB)에 들어가므로 앞부분만 읽으면 된다.
+    const bytes = new Uint8Array(await file.slice(0, 128 * 1024).arrayBuffer());
+    return parseExifShotAt(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** JPEG 바이트에서 EXIF 촬영 시각을 뽑는다. 없으면 null. */
+function parseExifShotAt(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+
+  let offset = 2;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    const marker = bytes[offset + 1];
+    // SOS(0xDA) 앞까지가 메타데이터다. 그 뒤는 압축된 이미지 데이터라 볼 필요가 없다.
+    if (marker === 0xda || marker === 0xd9) return null;
+    const length = (bytes[offset + 2] << 8) | bytes[offset + 3];
+    if (length < 2) return null;
+    if (marker === 0xe1 && offset + 10 <= bytes.length
+      && bytes[offset + 4] === 0x45 && bytes[offset + 5] === 0x78
+      && bytes[offset + 6] === 0x69 && bytes[offset + 7] === 0x66
+      && bytes[offset + 8] === 0 && bytes[offset + 9] === 0) {
+      return readExifDate(bytes, offset + 10);
+    }
+    offset += 2 + length;
+  }
+  return null;
+}
+
+/** TIFF 헤더부터 Exif IFD 의 DateTimeOriginal 을 읽는다. */
+function readExifDate(bytes, start) {
+  const little = bytes[start] === 0x49 && bytes[start + 1] === 0x49;
+  const big = bytes[start] === 0x4d && bytes[start + 1] === 0x4d;
+  if (!little && !big) return null;
+
+  const u16 = (at) => (little
+    ? bytes[at] | (bytes[at + 1] << 8)
+    : (bytes[at] << 8) | bytes[at + 1]);
+  const u32 = (at) => (little
+    ? (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0
+    : ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0);
+
+  /** IFD 에서 주어진 태그 중 하나를 찾아 항목의 위치를 돌려준다. */
+  const findEntry = (ifd, tags) => {
+    if (ifd + 2 > bytes.length) return null;
+    const count = u16(ifd);
+    for (let i = 0; i < count; i++) {
+      const entry = ifd + 2 + i * 12;
+      if (entry + 12 > bytes.length) return null;
+      if (tags.includes(u16(entry))) return entry;
+    }
+    return null;
+  };
+
+  /** ASCII 항목을 읽는다. 4바이트를 넘는 값은 오프셋을 따라간다. */
+  const readAscii = (entry) => {
+    if (u16(entry + 2) !== 2) return null;
+    const count = u32(entry + 4);
+    if (count < 2) return null;
+    const at = count > 4 ? start + u32(entry + 8) : entry + 8;
+    if (at + count > bytes.length) return null;
+    let text = '';
+    for (let i = 0; i < count && bytes[at + i] !== 0; i++) {
+      text += String.fromCharCode(bytes[at + i]);
+    }
+    return text;
+  };
+
+  const ifd0 = start + u32(start + 4);
+  const exifPointer = findEntry(ifd0, [0x8769]);
+  if (!exifPointer) return null;
+  const exifIfd = start + u32(exifPointer + 8);
+
+  const dateEntry = findEntry(exifIfd, [0x9003, 0x9004]);
+  if (!dateEntry) return null;
+  const text = readAscii(dateEntry);
+  if (!text) return null;
+
+  const match = text.match(/^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!match) return null;
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31
+    || hour > 23 || minute > 59 || second > 59) return null;
+
+  // OffsetTimeOriginal 이 있으면 그 오프셋을, 없으면 카메라가 기록한 지역 시각을 쓴다.
+  const offsetEntry = findEntry(exifIfd, [0x9011]);
+  const zone = offsetEntry ? readAscii(offsetEntry) : null;
+  const at = zone && /^[+-]\d{2}:\d{2}$/.test(zone.trim())
+    ? new Date(`${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}${zone.trim()}`)
+    : new Date(year, month - 1, day, hour, minute, second);
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
+}
+
+/**
  * 사진들을 처리해 업로드할 목록으로 만든다.
  *
  * 처리에 실패한 파일은 건너뛰고 토스트로 알린다. 목록을 전역에 바로 쌓지 않는 이유는
@@ -292,15 +401,19 @@ async function preparePhotos(files) {
   const photos = [];
   for (const file of files) {
     try {
-      const [full, thumb] = await Promise.all([
+      const [full, thumb, shotAt] = await Promise.all([
         prepareFull(file),
         resize(file, THUMB_MAX_EDGE, 0.7),
+        readExifShotAt(file),
       ]);
       photos.push({
+        id: nextPhotoId++,
         blob: full.blob,
         name: full.name,
         thumb,
-        shotAt: new Date(file.lastModified).toISOString(),
+        // 촬영 시각(EXIF)과 파일 시각. 기록 시각을 고르는 후보가 된다.
+        shotAt,
+        fileAt: new Date(file.lastModified).toISOString(),
       });
     } catch (error) {
       toast(`사진을 처리하지 못했습니다: ${error.message}`);
@@ -330,6 +443,81 @@ function renderPendingThumbs() {
     };
     container.appendChild(img);
   });
+  renderTimeChoices();
+}
+
+/**
+ * 대기 사진의 기록 시각 후보.
+ *
+ * 사진마다 촬영 시각(EXIF)과 파일 시각을 내놓는다. 기록의 시각은 하나이므로 화면에서는
+ * 이 후보들을 라디오 하나로 묶어 하나만 고르게 한다.
+ */
+function timeOptions(photos) {
+  const options = [];
+  photos.forEach((photo, index) => {
+    if (photo.shotAt) {
+      options.push({ key: `${photo.id}-shot`, photo: index + 1, label: '촬영', at: photo.shotAt });
+    }
+    options.push({ key: `${photo.id}-file`, photo: index + 1, label: '파일', at: photo.fileAt });
+  });
+  return options;
+}
+
+function renderTimeChoices() {
+  const container = $('time-choice');
+  const options = timeOptions(pendingPhotos);
+  container.innerHTML = '';
+  container.hidden = options.length === 0;
+  if (options.length === 0) {
+    selectedTimeKey = null;
+    return;
+  }
+
+  // 사진이 바뀌어 고른 후보가 사라졌으면 첫 후보로 돌아간다.
+  if (!options.some((option) => option.key === selectedTimeKey)) {
+    selectedTimeKey = options[0].key;
+  }
+
+  const title = document.createElement('div');
+  title.className = 'time-choice-title';
+  title.textContent = '기록 시각';
+  container.appendChild(title);
+
+  options.forEach((option) => {
+    const label = document.createElement('label');
+    label.className = 'time-option';
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'entry-time';
+    radio.value = option.key;
+    radio.checked = option.key === selectedTimeKey;
+    const text = document.createElement('span');
+    text.textContent = `사진 ${option.photo} ${option.label} ${formatPhotoTime(option.at)}`;
+    label.append(radio, text);
+    container.appendChild(label);
+  });
+}
+
+/** 지금 고른 기록 시각. 사진이 없으면 null. */
+function selectedPhotoTime() {
+  const option = timeOptions(pendingPhotos).find((it) => it.key === selectedTimeKey);
+  return option ? option.at : null;
+}
+
+function formatPhotoTime(iso) {
+  const at = new Date(iso);
+  return `${at.getMonth() + 1}/${at.getDate()} `
+    + `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+}
+
+function localDate(iso) {
+  const at = new Date(iso);
+  return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
+}
+
+function localTime(iso) {
+  const at = new Date(iso);
+  return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}:00`;
 }
 
 /** 사진들을 순서대로 올리고, 서버가 돌려준 첨부 정보를 모아 반환한다. */
@@ -339,7 +527,9 @@ async function uploadPhotos(entryId, photos) {
     const form = new FormData();
     form.append('file', photo.blob, photo.name);
     form.append('thumb', photo.thumb, 'thumb.jpg');
-    if (photo.shotAt) form.append('shotAt', photo.shotAt);
+    // 첨부에 남기는 시각은 EXIF 촬영 시각이 있으면 그것, 없으면 파일 시각이다.
+    const shotAt = photo.shotAt || photo.fileAt;
+    if (shotAt) form.append('shotAt', shotAt);
     uploaded.push(await api(`/api/entries/${entryId}/attachments`, { method: 'POST', body: form }));
   }
   return uploaded;
@@ -414,7 +604,15 @@ async function save() {
 
   $('btn-save').disabled = true;
   try {
-    const entry = await api('/api/entries', json('POST', { rawText: text || null, attachmentOnly: !text }));
+    const body = { rawText: text || null, attachmentOnly: !text };
+    // 고른 사진 시각을 함께 보낸다. 원문에 적힌 날짜/시각이 있으면 서버가 그쪽을 쓰고,
+    // 적히지 않은 부분만 이 값으로 채운다.
+    const photoTime = selectedPhotoTime();
+    if (photoTime) {
+      body.occurredOn = localDate(photoTime);
+      body.occurredAt = localTime(photoTime);
+    }
+    const entry = await api('/api/entries', json('POST', body));
     await uploadPhotos(entry.id, pendingPhotos);
     resetForm();
     toast('저장했습니다');
@@ -438,6 +636,7 @@ function resetForm() {
   $('chips').innerHTML = '';
   $('journal-box').hidden = true;
   pendingPhotos = [];
+  selectedTimeKey = null;
   lastParsed = null;
   renderPendingThumbs();
 }
@@ -1116,6 +1315,10 @@ function init() {
 
   $('line').addEventListener('input', schedulePreview);
   $('line').addEventListener('keydown', onLineKeydown);
+  // 사진 시각 후보는 하나만 고를 수 있다. 고른 후보를 저장할 때 쓴다.
+  $('time-choice').addEventListener('change', (event) => {
+    if (event.target.name === 'entry-time') selectedTimeKey = event.target.value;
+  });
   $('btn-save').onclick = save;
 
   // 촬영은 카메라를 바로 열고(capture), 갤러리는 기기의 선택 화면을 띄운다.

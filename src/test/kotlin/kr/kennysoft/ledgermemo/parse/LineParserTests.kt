@@ -249,6 +249,14 @@ class LineParserTests : FreeSpec({
             result.occurredOn shouldBe today
         }
 
+        "원문에 날짜가 적혔는지 구분한다" {
+            // 저장할 때 원문 날짜와 첨부 사진 시각 중 어느 쪽이 우선할지 정하는 값이다.
+            parse("5/31 택시 8100").dateSpecified shouldBe true
+            parse("택시 8100").dateSpecified shouldBe false
+            // 형식은 맞아도 범위를 벗어난 날짜는 적힌 것으로 보지 않는다.
+            parse("13/45 택시 8100").dateSpecified shouldBe false
+        }
+
         "시각은 콜론이 있는 것만 인식한다" {
             // 콜론이 있으면 시각
             parse("21:37 택시 8100").occurredAt shouldBe LocalTime.of(21, 37)

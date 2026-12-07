@@ -27,6 +27,14 @@ data class ParsedLine(
      * 보존되지만, 목록에 쓸모없는 품목이 쌓이는 것을 막는다.
      */
     val memo: String?,
+
+    /**
+     * 원문에 날짜가 적혀 있었는지.
+     *
+     * [occurredOn] 은 날짜가 없으면 오늘로 채워지므로, 저장할 때 "원문이 정한 날짜"와
+     * "요청이 정한 날짜"(첨부 사진 시각으로 정하는 경로)를 구분하는 데 쓴다.
+     */
+    val dateSpecified: Boolean = false,
 )
 
 /** 파싱된 품목 하나. */

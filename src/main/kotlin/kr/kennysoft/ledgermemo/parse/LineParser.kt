@@ -84,6 +84,7 @@ class LineParser {
             tags = ArrayList(state.tags.distinct()),
             uncertain = uncertain,
             memo = state.memo(),
+            dateSpecified = state.date != null,
         )
     }
 
