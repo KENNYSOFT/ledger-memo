@@ -28,8 +28,6 @@ const REENCODE_ATTEMPTS = [
   { maxEdge: 2560, quality: 0.9 },
   { maxEdge: 1600, quality: 0.9 },
 ];
-/** 브라우저가 준 파일 시각이 방금 만들어진 사본의 시각인지 구분하는 기준. */
-const FILE_TIME_FRESH_MS = 10 * 60 * 1000;
 
 /** 저장 버튼을 누르기 전까지 들고 있는 사진들. */
 let pendingPhotos = [];
@@ -445,10 +443,8 @@ async function preparePhotos(files) {
         blob: full.blob,
         name: full.name,
         thumb,
-        // 촬영 시각(EXIF)과 파일 시각. 기록 시각을 고르는 후보가 된다.
+        // 촬영 시각(EXIF). 기록 시각을 고르는 후보가 된다. 없으면 null.
         shotAt,
-        fileAt: new Date(file.lastModified).toISOString(),
-        fileAtLabel: fileTimeLabel(file.lastModified, Date.now()),
       });
     } catch (error) {
       toast(`사진을 처리하지 못했습니다: ${error.message}`);
@@ -482,20 +478,10 @@ function renderPendingThumbs() {
 }
 
 /**
- * 파일 시각 후보를 무엇으로 부를지 정한다.
- *
- * 모바일 갤러리 피커는 원본 파일이 아니라 캐시 사본을 넘겨 lastModified 가 선택 시각이
- * 된다. 받은 시점과 거의 같으면 그렇게 부르고, 오래된 값이면 실제 파일 시각으로 본다.
- */
-function fileTimeLabel(lastModified, now) {
-  return Math.abs(now - lastModified) <= FILE_TIME_FRESH_MS ? '첨부' : '파일';
-}
-
-/**
  * 대기 사진의 기록 시각 후보.
  *
- * 사진마다 촬영 시각(EXIF)과 파일 시각을 내놓고, 마지막에 "사용 안 함"을 둔다. 기록의
- * 시각은 하나이므로 화면에서는 이 후보들을 라디오 하나로 묶어 하나만 고르게 한다.
+ * EXIF 촬영 시각이 있는 사진만 후보를 내놓고, 마지막에 "사용 안 함"을 둔다. 기록의 시각은
+ * 하나이므로 화면에서는 이 후보들을 라디오 하나로 묶어 하나만 고르게 한다.
  */
 function timeOptions(photos) {
   const options = [];
@@ -507,11 +493,6 @@ function timeOptions(photos) {
         at: photo.shotAt,
       });
     }
-    options.push({
-      key: `${photo.id}-file`,
-      text: `사진 ${index + 1} ${photo.fileAtLabel || '파일'} ${formatPhotoTime(photo.fileAt)}`,
-      at: photo.fileAt,
-    });
   });
   // 사진 시각을 아예 쓰지 않고 원문과 기존 기본값만 쓰는 선택지.
   if (options.length > 0) {
@@ -584,9 +565,8 @@ async function uploadPhotos(entryId, photos) {
     const form = new FormData();
     form.append('file', photo.blob, photo.name);
     form.append('thumb', photo.thumb, 'thumb.jpg');
-    // 첨부에 남기는 시각은 EXIF 촬영 시각이 있으면 그것, 없으면 파일 시각이다.
-    const shotAt = photo.shotAt || photo.fileAt;
-    if (shotAt) form.append('shotAt', shotAt);
+    // 첨부에 남기는 시각은 EXIF 촬영 시각뿐이다. 파일 시각은 피커를 거치면 사본 시각이 된다.
+    if (photo.shotAt) form.append('shotAt', photo.shotAt);
     uploaded.push(await api(`/api/entries/${entryId}/attachments`, { method: 'POST', body: form }));
   }
   return uploaded;
