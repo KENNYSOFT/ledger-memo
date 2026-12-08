@@ -449,17 +449,29 @@ function renderPendingThumbs() {
 /**
  * 대기 사진의 기록 시각 후보.
  *
- * 사진마다 촬영 시각(EXIF)과 파일 시각을 내놓는다. 기록의 시각은 하나이므로 화면에서는
- * 이 후보들을 라디오 하나로 묶어 하나만 고르게 한다.
+ * 사진마다 촬영 시각(EXIF)과 파일 시각을 내놓고, 마지막에 "사용 안 함"을 둔다. 기록의
+ * 시각은 하나이므로 화면에서는 이 후보들을 라디오 하나로 묶어 하나만 고르게 한다.
  */
 function timeOptions(photos) {
   const options = [];
   photos.forEach((photo, index) => {
     if (photo.shotAt) {
-      options.push({ key: `${photo.id}-shot`, photo: index + 1, label: '촬영', at: photo.shotAt });
+      options.push({
+        key: `${photo.id}-shot`,
+        text: `사진 ${index + 1} 촬영 ${formatPhotoTime(photo.shotAt)}`,
+        at: photo.shotAt,
+      });
     }
-    options.push({ key: `${photo.id}-file`, photo: index + 1, label: '파일', at: photo.fileAt });
+    options.push({
+      key: `${photo.id}-file`,
+      text: `사진 ${index + 1} 파일 ${formatPhotoTime(photo.fileAt)}`,
+      at: photo.fileAt,
+    });
   });
+  // 사진 시각을 아예 쓰지 않고 원문과 기존 기본값만 쓰는 선택지.
+  if (options.length > 0) {
+    options.push({ key: 'none', text: '사용 안 함', at: null });
+  }
   return options;
 }
 
@@ -492,7 +504,7 @@ function renderTimeChoices() {
     radio.value = option.key;
     radio.checked = option.key === selectedTimeKey;
     const text = document.createElement('span');
-    text.textContent = `사진 ${option.photo} ${option.label} ${formatPhotoTime(option.at)}`;
+    text.textContent = option.text;
     label.append(radio, text);
     container.appendChild(label);
   });
