@@ -28,6 +28,8 @@ const REENCODE_ATTEMPTS = [
   { maxEdge: 2560, quality: 0.9 },
   { maxEdge: 1600, quality: 0.9 },
 ];
+/** 브라우저가 준 파일 시각이 방금 만들어진 사본의 시각인지 구분하는 기준. */
+const FILE_TIME_FRESH_MS = 10 * 60 * 1000;
 
 /** 저장 버튼을 누르기 전까지 들고 있는 사진들. */
 let pendingPhotos = [];
@@ -287,16 +289,18 @@ async function prepareFull(file) {
 }
 
 /**
- * JPEG 의 EXIF 에서 촬영 시각(DateTimeOriginal)을 읽는다.
+ * 이미지의 EXIF 에서 촬영 시각(DateTimeOriginal)을 읽는다.
  *
- * 브라우저는 파일의 생성 시각을 주지 않고 lastModified 만 준다. 카메라 사진은 EXIF 에
- * 촬영 시각이 있으므로 그 값을 쓴다. EXIF 가 없거나 JPEG 가 아니면 null 이다.
+ * 브라우저는 파일의 생성 시각을 주지 않고 lastModified 만 준다. 그런데 모바일 갤러리
+ * 피커는 원본이 아니라 캐시 사본을 넘겨 lastModified 가 선택 시각이 되기도 한다. 사진과
+ * 스크린샷 자체에 남은 EXIF 는 사본에도 그대로 실려 오므로 그 값을 쓴다. EXIF 가 없으면
+ * null 이다.
  */
 async function readExifShotAt(file) {
   const type = (file.type || '').toLowerCase();
-  if (type !== 'image/jpeg' && type !== 'image/jpg') return null;
+  if (type && type !== 'image/jpeg' && type !== 'image/jpg' && type !== 'image/png') return null;
   try {
-    // EXIF 는 APP1 한 세그먼트(최대 64KB)에 들어가므로 앞부분만 읽으면 된다.
+    // EXIF 는 JPEG 의 APP1 한 세그먼트(최대 64KB)나 PNG 의 앞쪽 eXIf 청크에 들어간다.
     const bytes = new Uint8Array(await file.slice(0, 128 * 1024).arrayBuffer());
     return parseExifShotAt(bytes);
   } catch {
@@ -304,10 +308,24 @@ async function readExifShotAt(file) {
   }
 }
 
-/** JPEG 바이트에서 EXIF 촬영 시각을 뽑는다. 없으면 null. */
+/**
+ * 이미지 바이트에서 EXIF 촬영 시각을 뽑는다. 없으면 null.
+ *
+ * JPEG 는 APP1 의 "Exif" 세그먼트를, PNG 는 eXIf 청크를 읽는다. 안드로이드 스크린샷은
+ * PNG 이면서 eXIf 에 촬영 시각을 남긴다.
+ */
 function parseExifShotAt(bytes) {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    return parseJpegExif(bytes);
+  }
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return parsePngExif(bytes);
+  }
+  return null;
+}
 
+/** JPEG 바이트의 APP1 세그먼트에서 촬영 시각을 읽는다. */
+function parseJpegExif(bytes) {
   let offset = 2;
   while (offset + 4 <= bytes.length) {
     if (bytes[offset] !== 0xff) return null;
@@ -323,6 +341,22 @@ function parseExifShotAt(bytes) {
       return readExifDate(bytes, offset + 10);
     }
     offset += 2 + length;
+  }
+  return null;
+}
+
+/** PNG 의 eXIf 청크(TIFF 블록)에서 촬영 시각을 읽는다. */
+function parsePngExif(bytes) {
+  let offset = 8;
+  while (offset + 12 <= bytes.length) {
+    const length = ((bytes[offset] << 24) | (bytes[offset + 1] << 16)
+      | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+    if (length > bytes.length - offset - 12) return null;
+    const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+    if (type === 'eXIf') return readExifDate(bytes, offset + 8);
+    // 이미지 데이터 뒤에는 메타데이터가 오지 않는다. eXIf 는 그 앞에 있다.
+    if (type === 'IDAT' || type === 'IEND') return null;
+    offset += 12 + length;
   }
   return null;
 }
@@ -414,6 +448,7 @@ async function preparePhotos(files) {
         // 촬영 시각(EXIF)과 파일 시각. 기록 시각을 고르는 후보가 된다.
         shotAt,
         fileAt: new Date(file.lastModified).toISOString(),
+        fileAtLabel: fileTimeLabel(file.lastModified, Date.now()),
       });
     } catch (error) {
       toast(`사진을 처리하지 못했습니다: ${error.message}`);
@@ -447,6 +482,16 @@ function renderPendingThumbs() {
 }
 
 /**
+ * 파일 시각 후보를 무엇으로 부를지 정한다.
+ *
+ * 모바일 갤러리 피커는 원본 파일이 아니라 캐시 사본을 넘겨 lastModified 가 선택 시각이
+ * 된다. 받은 시점과 거의 같으면 그렇게 부르고, 오래된 값이면 실제 파일 시각으로 본다.
+ */
+function fileTimeLabel(lastModified, now) {
+  return Math.abs(now - lastModified) <= FILE_TIME_FRESH_MS ? '첨부' : '파일';
+}
+
+/**
  * 대기 사진의 기록 시각 후보.
  *
  * 사진마다 촬영 시각(EXIF)과 파일 시각을 내놓고, 마지막에 "사용 안 함"을 둔다. 기록의
@@ -464,7 +509,7 @@ function timeOptions(photos) {
     }
     options.push({
       key: `${photo.id}-file`,
-      text: `사진 ${index + 1} 파일 ${formatPhotoTime(photo.fileAt)}`,
+      text: `사진 ${index + 1} ${photo.fileAtLabel || '파일'} ${formatPhotoTime(photo.fileAt)}`,
       at: photo.fileAt,
     });
   });
