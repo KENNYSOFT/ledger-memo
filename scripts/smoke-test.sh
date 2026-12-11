@@ -93,6 +93,21 @@ echo "$CREATED" | grep -q '"place":"원조해장촌"' || fail "장소가 다르�
 ID=$(echo "$CREATED" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 [ -n "$ID" ] || fail "생성된 id 를 읽지 못했다: $CREATED"
 
+# 같은 Idempotency-Key 로 다시 저장하면 새 기록을 만들지 않고 같은 기록을 돌려줘야 한다.
+# 응답이 유실돼 클라이언트가 재시도할 때 중복 기록이 쌓이던 문제의 회귀 검증이다.
+IDEM_KEY=$(openssl rand -hex 16)
+IDEM_BODY='{"rawText":"7/31 멱등성 1000"}'
+IDEM1=$(curl -sf -b "$COOKIES" -H 'Content-Type: application/json' -H "X-XSRF-TOKEN: $CSRF" \
+  -H "Idempotency-Key: $IDEM_KEY" -d "$IDEM_BODY" "$BASE/api/entries") \
+  || fail "멱등 저장 1차가 실패했다"
+IDEM2=$(curl -sf -b "$COOKIES" -H 'Content-Type: application/json' -H "X-XSRF-TOKEN: $CSRF" \
+  -H "Idempotency-Key: $IDEM_KEY" -d "$IDEM_BODY" "$BASE/api/entries") \
+  || fail "멱등 저장 2차가 실패했다"
+IDEM_ID1=$(echo "$IDEM1" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+IDEM_ID2=$(echo "$IDEM2" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+[ "$IDEM_ID1" = "$IDEM_ID2" ] \
+  || fail "같은 키의 재요청이 다른 기록을 만들었다 ($IDEM_ID1 vs $IDEM_ID2)"
+
 # 파싱 미리보기도 같은 직렬화 경로를 탄다. 분개 미리보기가 함께 실려야 한다.
 PARSED=$(curl -sf -b "$COOKIES" -H 'Content-Type: application/json' -H "X-XSRF-TOKEN: $CSRF" \
   -d '{"text":"택시 8100"}' "$BASE/api/parse") || fail "파싱 미리보기가 실패했다"
@@ -143,6 +158,21 @@ echo "$ATTACH" | grep -q '"hasThumb":true' || fail "썸네일이 저장되지 �
 ATTACH_ID=$(echo "$ATTACH" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 curl -sf -b "$COOKIES" -o /dev/null "$BASE/api/attachments/$ATTACH_ID" || fail "원본 조회가 실패했다"
 curl -sf -b "$COOKIES" -o /dev/null "$BASE/api/attachments/$ATTACH_ID?thumb=true" || fail "썸네일 조회가 실패했다"
+
+# 같은 키로 같은 사진을 다시 올려도 첨부가 중복되지 않고 같은 id 가 돌아와야 한다.
+ATTACH_KEY=$(openssl rand -hex 16)
+ATTACH_RETRY=$(curl -sf -b "$COOKIES" -H "X-XSRF-TOKEN: $CSRF" -H "Idempotency-Key: $ATTACH_KEY" \
+  -F "file=@$PNG;type=image/png" -F "thumb=@$PNG;type=image/png" \
+  "$BASE/api/entries/$ID/attachments") || fail "멱등 첨부 업로드 1차가 실패했다"
+ATTACH_RETRY2=$(curl -sf -b "$COOKIES" -H "X-XSRF-TOKEN: $CSRF" -H "Idempotency-Key: $ATTACH_KEY" \
+  -F "file=@$PNG;type=image/png" -F "thumb=@$PNG;type=image/png" \
+  "$BASE/api/entries/$ID/attachments") || fail "멱등 첨부 업로드 2차가 실패했다"
+RETRY_ID1=$(echo "$ATTACH_RETRY" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+RETRY_ID2=$(echo "$ATTACH_RETRY2" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+[ "$RETRY_ID1" = "$RETRY_ID2" ] \
+  || fail "같은 키의 첨부 재업로드가 중복을 만들었다 ($RETRY_ID1 vs $RETRY_ID2)"
+curl -sf -b "$COOKIES" -H "X-XSRF-TOKEN: $CSRF" -X DELETE "$BASE/api/attachments/$RETRY_ID1" \
+  || fail "멱등 첨부 정리가 실패했다"
 
 # 목록에 대표 썸네일 id 가 실려야 카드에서 사진을 띄울 수 있다.
 curl -sf -b "$COOKIES" "$BASE/api/entries" | grep -q "\"firstAttachmentId\":$ATTACH_ID" \

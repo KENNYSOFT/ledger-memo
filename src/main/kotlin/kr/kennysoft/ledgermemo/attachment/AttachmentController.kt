@@ -1,5 +1,6 @@
 package kr.kennysoft.ledgermemo.attachment
 
+import kr.kennysoft.ledgermemo.config.IdempotencyStore
 import kr.kennysoft.ledgermemo.entry.AttachmentResponse
 import kr.kennysoft.ledgermemo.entry.EntryService
 import org.springframework.core.io.FileSystemResource
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
@@ -26,6 +28,7 @@ class AttachmentController(
     private val entryService: EntryService,
     private val attachmentRepository: AttachmentRepository,
     private val storage: AttachmentStorage,
+    private val idempotencyStore: IdempotencyStore,
 ) {
 
     /**
@@ -42,7 +45,15 @@ class AttachmentController(
         @RequestParam("file") file: MultipartFile,
         @RequestParam("thumb", required = false) thumb: MultipartFile?,
         @RequestParam("shotAt", required = false) shotAt: Instant?,
+        @RequestHeader("Idempotency-Key", required = false) idempotencyKey: String?,
     ): AttachmentResponse {
+        // 응답이 유실돼 같은 사진이 다시 올라오면 이미 저장한 첨부를 그대로 돌려준다.
+        idempotencyStore.find("attachment", idempotencyKey)?.let { existingId ->
+            val existing = attachmentRepository.findById(existingId).orElse(null)
+            if (existing != null && existing.entry.id == id) {
+                return AttachmentResponse(existingId, existing.contentType, existing.bytes, existing.thumbPath != null)
+            }
+        }
         if (file.isEmpty) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "빈 파일")
         }
@@ -65,8 +76,10 @@ class AttachmentController(
         )
         entry.attachments += attachment
         attachmentRepository.save(attachment)
+        val attachmentId = requireNotNull(attachment.id)
+        idempotencyStore.remember("attachment", idempotencyKey, attachmentId)
 
-        return AttachmentResponse(requireNotNull(attachment.id), attachment.contentType, attachment.bytes, thumbPath != null)
+        return AttachmentResponse(attachmentId, attachment.contentType, attachment.bytes, thumbPath != null)
     }
 
     @GetMapping("/api/attachments/{id}")

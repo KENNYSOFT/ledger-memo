@@ -299,6 +299,11 @@ CREATE TABLE ledger_memo.attachment (
 멀티파트는 힙을 거치지 않고 디스크로 직행시킨다:
 `spring.servlet.multipart.file-size-threshold=0`, `max-file-size=8MB`.
 
+**`POST /api/entries` 와 첨부 업로드는 `Idempotency-Key` 헤더를 받는다.** 응답이 네트워크에서
+유실되면 클라이언트는 실패로 보고 같은 요청을 다시 보내는데, 서버가 이미 만든 기록이나 첨부를
+키로 기억했다가 그대로 돌려줘 중복을 막는다. 서버가 재시작하면 기억이 사라지므로 몇 분 안의
+재시도만 보호한다. 클라이언트는 같은 저장 내용에 같은 키를 쓰고, 네트워크 실패만 짧게 재시도한다.
+
 ## 5. 화면 (4개)
 
 | 화면 | 내용 |

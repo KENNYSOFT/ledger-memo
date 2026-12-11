@@ -1,6 +1,7 @@
 package kr.kennysoft.ledgermemo.entry
 
 import jakarta.validation.Valid
+import kr.kennysoft.ledgermemo.config.IdempotencyStore
 import kr.kennysoft.ledgermemo.journal.JournalPreview
 import org.springframework.data.domain.PageRequest
 import org.springframework.format.annotation.DateTimeFormat
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
+import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
@@ -20,6 +22,7 @@ import java.time.LocalDate
 @RestController
 class EntryController(
     private val entryService: EntryService,
+    private val idempotencyStore: IdempotencyStore,
 ) {
 
     /** 타이핑 중 미리보기. 저장하지 않는다. */
@@ -33,10 +36,21 @@ class EntryController(
     @GetMapping("/api/entries/{id}/journal")
     fun journal(@PathVariable id: Long): JournalPreview = entryService.journalPreview(id)
 
+    /**
+     * 생성. `Idempotency-Key` 가 있고 그 키로 이미 만든 기록이 있으면 새로 만들지 않고
+     * 그 기록을 돌려준다. 응답이 유실돼 클라이언트가 같은 저장을 다시 보낼 때 중복을 막는다.
+     */
     @PostMapping("/api/entries")
     @ResponseStatus(HttpStatus.CREATED)
-    fun create(@Valid @RequestBody request: EntryCreateRequest): EntryDetailResponse =
-        entryService.create(request)
+    fun create(
+        @Valid @RequestBody request: EntryCreateRequest,
+        @RequestHeader("Idempotency-Key", required = false) idempotencyKey: String?,
+    ): EntryDetailResponse {
+        idempotencyStore.find("entry", idempotencyKey)?.let { return entryService.getDetail(it) }
+        val created = entryService.create(request)
+        idempotencyStore.remember("entry", idempotencyKey, created.id)
+        return created
+    }
 
     /** 여러 줄을 한 번에 기록으로 만든다 (Keep 미완료분 이관). */
     @PostMapping("/api/entries/bulk")

@@ -35,6 +35,11 @@ let pendingPhotos = [];
 let nextPhotoId = 1;
 /** 기록 시각으로 쓸 사진 시각 후보의 키. 사진 목록이 바뀌면 유효한 값으로 다시 맞춘다. */
 let selectedTimeKey = null;
+/**
+ * 저장 본문별 멱등 키. 응답이 유실돼 같은 내용을 다시 저장할 때 서버가 중복 기록을 만들지
+ * 않게 한다. 본문이 바뀌면 새 키를 쓴다.
+ */
+let pendingCreate = null;
 let parseTimer = null;
 let lastParsed = null;
 
@@ -44,11 +49,11 @@ function $(id) {
   return document.getElementById(id);
 }
 
-function toast(message) {
+function toast(message, duration = 1800) {
   const el = $('toast');
   el.textContent = message;
   el.classList.add('show');
-  setTimeout(() => el.classList.remove('show'), 1800);
+  setTimeout(() => el.classList.remove('show'), duration);
 }
 
 /** Spring Security 가 내려준 CSRF 쿠키를 헤더로 되돌려준다. */
@@ -73,8 +78,37 @@ async function api(path, options = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-function json(method, body) {
-  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+function json(method, body, headers = {}) {
+  return { method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 재시도 사이에서도 같은 요청임을 서버가 알아볼 수 있게 하는 키. */
+function newKey() {
+  return crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * 네트워크 실패(fetch 거부)만 짧게 다시 보낸다.
+ *
+ * 응답이 유실돼도 서버는 이미 처리했을 수 있으므로 호출자는 멱등 키를 함께 보내 같은
+ * 요청이 중복을 만들지 않게 해야 한다. HTTP 오류는 다시 보내도 결과가 같으므로 그대로 올린다.
+ */
+async function apiRetry(path, options, attempts = 3) {
+  let lastError = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await api(path, options);
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      lastError = error;
+      if (attempt < attempts - 1) await sleep(400 * (attempt + 1));
+    }
+  }
+  throw lastError;
 }
 
 function formatAmount(amount) {
@@ -440,6 +474,8 @@ async function preparePhotos(files) {
       ]);
       photos.push({
         id: nextPhotoId++,
+        // 같은 사진을 다시 올려도 서버가 중복 첨부를 만들지 않게 하는 키.
+        uploadKey: newKey(),
         blob: full.blob,
         name: full.name,
         thumb,
@@ -558,18 +594,28 @@ function localTime(iso) {
   return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}:00`;
 }
 
-/** 사진들을 순서대로 올리고, 서버가 돌려준 첨부 정보를 모아 반환한다. */
+/** 사진들을 순서대로 올리고, 올린 것과 실패한 것을 나눠 돌려준다. */
 async function uploadPhotos(entryId, photos) {
   const uploaded = [];
+  const failed = [];
   for (const photo of photos) {
     const form = new FormData();
     form.append('file', photo.blob, photo.name);
     form.append('thumb', photo.thumb, 'thumb.jpg');
     // 첨부에 남기는 시각은 EXIF 촬영 시각뿐이다. 파일 시각은 피커를 거치면 사본 시각이 된다.
     if (photo.shotAt) form.append('shotAt', photo.shotAt);
-    uploaded.push(await api(`/api/entries/${entryId}/attachments`, { method: 'POST', body: form }));
+    try {
+      uploaded.push(await apiRetry(`/api/entries/${entryId}/attachments`, {
+        method: 'POST',
+        body: form,
+        headers: { 'Idempotency-Key': photo.uploadKey },
+      }));
+    } catch (error) {
+      console.warn('사진 업로드 실패', error);
+      failed.push(photo);
+    }
   }
-  return uploaded;
+  return { uploaded, failed };
 }
 
 // --- 클립보드 이미지 --------------------------------------------------------
@@ -629,6 +675,20 @@ function onLineKeydown(event) {
   save();
 }
 
+/**
+ * 저장 본문에 대응하는 멱등 키.
+ *
+ * 같은 내용으로 다시 저장하면(응답 유실 후 재시도) 같은 키를 써서 서버가 중복 기록을 만들지
+ * 않게 한다. 내용이 바뀌면 새 키를 쓴다.
+ */
+function createKeyFor(body) {
+  const serialized = JSON.stringify(body);
+  if (!pendingCreate || pendingCreate.body !== serialized) {
+    pendingCreate = { body: serialized, key: newKey() };
+  }
+  return pendingCreate.key;
+}
+
 async function save() {
   // 단축키를 연달아 눌렀을 때 두 번 저장하지 않는다. 저장 버튼도 같은 상태를 쓴다.
   if ($('btn-save').disabled) return;
@@ -640,6 +700,7 @@ async function save() {
   }
 
   $('btn-save').disabled = true;
+  let created = null;
   try {
     const body = { rawText: text || null, attachmentOnly: !text };
     // 고른 사진 시각을 함께 보낸다. 원문에 적힌 날짜/시각이 있으면 서버가 그쪽을 쓰고,
@@ -649,18 +710,35 @@ async function save() {
       body.occurredOn = localDate(photoTime);
       body.occurredAt = localTime(photoTime);
     }
-    const entry = await api('/api/entries', json('POST', body));
-    await uploadPhotos(entry.id, pendingPhotos);
+    // 응답이 유실돼 다시 보내도 같은 기록이 돌아오도록 같은 키를 쓴다.
+    created = await apiRetry('/api/entries', json('POST', body, { 'Idempotency-Key': createKeyFor(body) }));
+
+    const failed = pendingPhotos.length > 0
+      ? (await uploadPhotos(created.id, pendingPhotos)).failed
+      : [];
+
     resetForm();
-    toast('저장했습니다');
+    if (failed.length > 0) {
+      // 기록은 저장됐고 사진만 남았다. 폼을 비워 같은 내용으로 다시 저장해 중복 기록을
+      // 만드는 일을 막고, 사진은 상세에서 추가하도록 안내한다.
+      toast(`기록은 저장했습니다. 사진 ${failed.length}장을 올리지 못했습니다. 상세에서 추가해 주세요`, 5000);
+    } else {
+      toast('저장했습니다');
+    }
     await refreshLists();
   } catch (error) {
-    // 사진은 직렬화가 어려워 큐에 넣지 않는다. 텍스트만 보관하고 복귀 시 보낸다.
-    if (!navigator.onLine && text) {
+    if (created) {
+      resetForm();
+      toast(`기록은 저장했습니다. 사진을 올리지 못했습니다. 상세에서 추가해 주세요`, 5000);
+      await refreshLists();
+    } else if (!navigator.onLine && text) {
+      // 사진은 직렬화가 어려워 큐에 넣지 않는다. 텍스트만 보관하고 복귀 시 보낸다.
       enqueue(text);
       resetForm();
       toast('오프라인이라 대기열에 넣었습니다');
     } else {
+      // 기록이 만들어졌는지 알 수 없는 실패다. 같은 키로 다시 보내면 서버가 중복을 만들지
+      // 않으므로 입력을 남겨 두고 다시 시도하게 한다.
       toast(`저장 실패: ${error.message}`);
     }
   } finally {
@@ -674,6 +752,7 @@ function resetForm() {
   $('journal-box').hidden = true;
   pendingPhotos = [];
   selectedTimeKey = null;
+  pendingCreate = null;
   lastParsed = null;
   renderPendingThumbs();
 }
@@ -695,7 +774,8 @@ function writeQueue(queue) {
 
 function enqueue(text) {
   const queue = readQueue();
-  queue.push({ rawText: text, queuedAt: new Date().toISOString() });
+  // 응답이 유실돼 다시 보내도 중복이 생기지 않도록 항목마다 키를 붙인다.
+  queue.push({ rawText: text, queuedAt: new Date().toISOString(), key: newKey() });
   writeQueue(queue);
 }
 
@@ -715,7 +795,14 @@ async function flushQueue() {
 
   while (queue.length > 0) {
     try {
-      await api('/api/entries', json('POST', { rawText: queue[0].rawText }));
+      // 예전에 쌓인 항목에는 키가 없으므로 처음 보낼 때 하나 만들어 저장한다.
+      let item = queue[0];
+      if (!item.key) {
+        item = { ...item, key: newKey() };
+        queue = [item, ...queue.slice(1)];
+        writeQueue(queue);
+      }
+      await apiRetry('/api/entries', json('POST', { rawText: item.rawText }, { 'Idempotency-Key': item.key }));
       queue = queue.slice(1);
       writeQueue(queue);
     } catch (error) {
@@ -1133,20 +1220,26 @@ async function addPhotosToDetail(files) {
 
   try {
     const hadPhotos = detailEntry.attachments.length > 0;
-    const uploaded = await uploadPhotos(detailEntry.id, photos);
+    const { uploaded, failed } = await uploadPhotos(detailEntry.id, photos);
     // 시트를 다시 그리면 저장하지 않은 입력이 사라진다. 방금 올린 첨부만 화면에 덧붙인다.
-    detailEntry.attachments.push(...uploaded);
-    const container = $('d-photos');
-    if (!hadPhotos) container.innerHTML = '';
-    uploaded.forEach((attachment) => {
-      const img = document.createElement('img');
-      img.src = `/api/attachments/${attachment.id}?thumb=true`;
-      img.alt = '첨부';
-      img.dataset.view = attachment.id;
-      container.appendChild(img);
-    });
+    if (uploaded.length > 0) {
+      detailEntry.attachments.push(...uploaded);
+      const container = $('d-photos');
+      if (!hadPhotos) container.innerHTML = '';
+      uploaded.forEach((attachment) => {
+        const img = document.createElement('img');
+        img.src = `/api/attachments/${attachment.id}?thumb=true`;
+        img.alt = '첨부';
+        img.dataset.view = attachment.id;
+        container.appendChild(img);
+      });
+    }
     await refreshLists();
-    toast('사진을 추가했습니다');
+    if (failed.length > 0) {
+      toast(`사진 ${failed.length}장을 올리지 못했습니다`, 4000);
+    } else {
+      toast('사진을 추가했습니다');
+    }
   } catch (error) {
     toast(`사진 업로드 실패: ${error.message}`);
   }
