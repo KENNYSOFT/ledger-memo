@@ -133,6 +133,15 @@
 
   h2.date { font-size: 13px; color: var(--muted); margin: 16px 0 6px; font-weight: 600; }
   .empty { color: var(--muted); text-align: center; padding: 32px 0; }
+  /* 목록 페이지 이동. 한 화면에 50건씩 서버가 나눠 주므로 남은 페이지를 여기서 넘긴다. */
+  .pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 14px 0 4px; }
+  .pager[hidden] { display: none; }
+  .pager button {
+    padding: 8px 14px; font-size: 14px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--card); color: var(--text);
+  }
+  .pager button:disabled { opacity: .4; }
+  .pager-status { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .filters { display: flex; gap: 6px; margin-bottom: 10px; }
   .filters input, .filters select {
     padding: 9px; font-size: 14px; border: 1px solid var(--line); border-radius: 8px;
@@ -306,6 +315,7 @@
       </select>
     </div>
     <div id="list"></div>
+    <div id="list-pager" class="pager" hidden></div>
   </section>
 
   <section id="view-settle" hidden>

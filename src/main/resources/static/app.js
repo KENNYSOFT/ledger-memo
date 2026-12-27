@@ -919,36 +919,82 @@ async function loadRecent() {
   }
 }
 
-async function loadList() {
+/** 목록의 현재 페이지(0부터)와 정산에서 건너온 사람 필터. */
+let listPage = 0;
+let listPersonId = null;
+/** 목록 요청 순번. 이전 응답이 나중에 도착해 현재 페이지를 덮지 않게 한다. */
+let listRequest = 0;
+
+async function loadList(page = listPage) {
   const status = $('status').value;
   const q = $('q').value.trim();
   const params = new URLSearchParams();
   if (status) params.set('status', status);
   if (q) params.set('q', q);
+  if (listPersonId != null) params.set('personId', listPersonId);
+  params.set('page', String(Math.max(0, page)));
 
+  const requestId = ++listRequest;
   try {
     const result = await api(`/api/entries?${params}`);
+    if (requestId !== listRequest) return;
+
     const entries = result.content;
-    if (entries.length === 0) {
-      $('list').innerHTML = '<div class="empty">기록이 없습니다</div>';
-      return;
+    const totalPages = result.totalPages ?? 0;
+    // 삭제나 상태 변경으로 페이지가 비면 남은 마지막 페이지로 옮긴다.
+    if (entries.length === 0 && page > 0) {
+      return loadList(Math.max(0, totalPages - 1));
     }
-
-    // 날짜별로 묶어 보여준다. 서버가 이미 날짜 내림차순으로 준다.
-    const groups = new Map();
-    entries.forEach((entry) => {
-      if (!groups.has(entry.occurredOn)) groups.set(entry.occurredOn, []);
-      groups.get(entry.occurredOn).push(entry);
-    });
-
-    $('list').innerHTML = [...groups.entries()]
-      .map(([date, items]) =>
-        `<h2 class="date">${formatDate(date)}</h2>` +
-        items.map((entry) => entryCard(entry, { withActions: true, groupedByDate: true })).join(''))
-      .join('');
+    listPage = result.page ?? page;
+    renderList(entries);
+    renderPager(listPage, totalPages);
   } catch (error) {
+    if (requestId !== listRequest) return;
     $('list').innerHTML = `<div class="empty">불러오지 못했습니다: ${escapeHtml(error.message)}</div>`;
+    renderPager(0, 0);
   }
+}
+
+function renderList(entries) {
+  if (entries.length === 0) {
+    $('list').innerHTML = '<div class="empty">기록이 없습니다</div>';
+    return;
+  }
+
+  // 날짜별로 묶어 보여준다. 서버가 이미 날짜 내림차순으로 준다.
+  const groups = new Map();
+  entries.forEach((entry) => {
+    if (!groups.has(entry.occurredOn)) groups.set(entry.occurredOn, []);
+    groups.get(entry.occurredOn).push(entry);
+  });
+
+  $('list').innerHTML = [...groups.entries()]
+    .map(([date, items]) =>
+      `<h2 class="date">${formatDate(date)}</h2>` +
+      items.map((entry) => entryCard(entry, { withActions: true, groupedByDate: true })).join(''))
+    .join('');
+}
+
+function renderPager(page, totalPages) {
+  const pager = $('list-pager');
+  if (totalPages <= 1) {
+    pager.hidden = true;
+    pager.innerHTML = '';
+    return;
+  }
+  pager.hidden = false;
+  pager.innerHTML = `
+    <button type="button" data-page="${page - 1}"${page <= 0 ? ' disabled' : ''}>이전</button>
+    <span class="pager-status">${page + 1} / ${totalPages}</span>
+    <button type="button" data-page="${page + 1}"${page >= totalPages - 1 ? ' disabled' : ''}>다음</button>`;
+}
+
+function onPagerClick(event) {
+  const button = event.target.closest('[data-page]');
+  if (!button || button.disabled) return;
+  listPage = Number(button.dataset.page);
+  window.scrollTo(0, 0);
+  loadList();
 }
 
 async function onListClick(event) {
@@ -1379,17 +1425,15 @@ async function loadSettlements() {
   }
 }
 
-async function onSettlementClick(event) {
+function onSettlementClick(event) {
   const button = event.target.closest('[data-person-entries]');
   if (!button) return;
-  // 그 사람이 낀 기록만 목록 탭에서 보여준다.
-  showTab('list');
+  // 그 사람이 낀 기록만 목록 탭에서 보여준다. 페이지 이동도 같은 목록 경로를 탄다.
+  listPersonId = Number(button.dataset.personEntries);
+  listPage = 0;
   $('status').value = '';
   $('q').value = '';
-  const result = await api(`/api/entries?personId=${button.dataset.personEntries}`);
-  $('list').innerHTML = result.content.length
-    ? result.content.map((entry) => entryCard(entry, { withActions: true })).join('')
-    : '<div class="empty">기록이 없습니다</div>';
+  showTab('list');
 }
 
 // --- 일괄 임포트 ------------------------------------------------------------
@@ -1440,7 +1484,14 @@ let listTimer = null;
 
 function init() {
   TABS.forEach((tab) => {
-    $(`tab-${tab}`).onclick = () => showTab(tab);
+    $(`tab-${tab}`).onclick = () => {
+      // 목록 탭을 직접 열면 정산에서 건너온 사람 필터를 풀고 첫 페이지부터 보여준다.
+      if (tab === 'list') {
+        listPersonId = null;
+        listPage = 0;
+      }
+      showTab(tab);
+    };
   });
 
   $('line').addEventListener('input', schedulePreview);
@@ -1466,16 +1517,24 @@ function init() {
   document.addEventListener('paste', onPaste);
 
   $('list').addEventListener('click', onListClick);
+  $('list-pager').addEventListener('click', onPagerClick);
   $('recent').addEventListener('click', (event) => {
     if (handleThumbClick(event)) return;
     const card = event.target.closest('.card');
     if (card) openDetail(card.dataset.id);
   });
+  // 검색어나 상태를 바꾸면 범위가 달라지므로 첫 페이지와 전체 목록 기준으로 돌아간다.
   $('q').addEventListener('input', () => {
+    listPersonId = null;
+    listPage = 0;
     clearTimeout(listTimer);
     listTimer = setTimeout(loadList, PARSE_DEBOUNCE_MS);
   });
-  $('status').onchange = loadList;
+  $('status').onchange = () => {
+    listPersonId = null;
+    listPage = 0;
+    loadList();
+  };
 
   $('settlements').addEventListener('click', onSettlementClick);
   $('btn-import').onclick = runImport;
