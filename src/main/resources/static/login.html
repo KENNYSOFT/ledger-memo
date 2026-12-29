@@ -57,8 +57,17 @@
 
 <script>
   // Spring Security 가 내려준 CSRF 쿠키를 폼에 실어 보낸다.
-  var match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
-  if (match) document.getElementById('csrf').value = decodeURIComponent(match[1]);
+  // 로그인 성공 시 다른 탭에서 토큰이 바뀔 수 있으므로 제출 직전에 다시 읽는다.
+  function readCsrf() {
+    var match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : '';
+  }
+  var csrfInput = document.getElementById('csrf');
+  csrfInput.value = readCsrf();
+  document.querySelector('form').addEventListener('submit', function () {
+    var token = readCsrf();
+    if (token) csrfInput.value = token;
+  });
   if (location.search.indexOf('error') !== -1) document.getElementById('error').hidden = false;
 </script>
 </body>

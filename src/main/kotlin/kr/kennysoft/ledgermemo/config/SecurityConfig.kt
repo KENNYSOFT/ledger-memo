@@ -7,7 +7,9 @@ import javax.sql.DataSource
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.http.HttpStatus
+import org.springframework.security.authentication.AnonymousAuthenticationToken
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
+import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.core.userdetails.User
 import org.springframework.security.core.userdetails.UserDetailsService
 import org.springframework.security.crypto.factory.PasswordEncoderFactories
@@ -20,6 +22,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.security.web.authentication.rememberme.JdbcTokenRepositoryImpl
 import org.springframework.security.web.authentication.rememberme.PersistentTokenRepository
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository
+import org.springframework.security.web.csrf.CsrfFilter
 import org.springframework.security.web.csrf.CsrfToken
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler
 import org.springframework.web.filter.OncePerRequestFilter
@@ -70,6 +73,9 @@ class SecurityConfig(
         }
         // CsrfToken 은 지연 생성이라 누군가 읽어야 응답에 쿠키가 실린다.
         .addFilterAfter(CsrfCookieFilter(), UsernamePasswordAuthenticationFilter::class.java)
+        // 로그인한 상태에서 로그인 페이지/로그인 요청이 오면 CSRF 검사 전에 첫 화면으로 보낸다.
+        // 로그인 성공 때 CSRF 토큰이 갈리므로 이미 로그인한 탭의 로그인 폼은 토큰이 맞지 않는다.
+        .addFilterBefore(AlreadyAuthenticatedLoginFilter(), CsrfFilter::class.java)
         .exceptionHandling { handling ->
             // API 가 세션 만료로 로그인 HTML 을 받으면 클라이언트가 JSON 파싱에 실패한다.
             handling.defaultAuthenticationEntryPointFor(
@@ -144,5 +150,36 @@ class CsrfCookieFilter : OncePerRequestFilter() {
     ) {
         (request.getAttribute(CsrfToken::class.java.name) as? CsrfToken)?.token
         filterChain.doFilter(request, response)
+    }
+}
+
+/**
+ * 이미 로그인한 사용자가 로그인 페이지를 열거나 로그인 폼을 다시 제출하면 첫 화면으로 보낸다.
+ *
+ * 로그인에 성공할 때마다 CSRF 토큰이 새로 바뀐다. 이미 로그인한 탭이 예전 로그인 페이지를
+ * 들고 있다가 다시 제출하면, 예전 폼의 토큰이 새 토큰과 달라 CSRF 검사에서 403 이 난다.
+ * CSRF 검사 전에 인증 여부를 보고 돌려보내 재로그인이 오류로 보이지 않게 한다.
+ */
+class AlreadyAuthenticatedLoginFilter : OncePerRequestFilter() {
+
+    override fun doFilterInternal(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        filterChain: FilterChain,
+    ) {
+        if (isLoginRequest(request) && isAuthenticated()) {
+            response.sendRedirect(request.contextPath + "/")
+            return
+        }
+        filterChain.doFilter(request, response)
+    }
+
+    private fun isLoginRequest(request: HttpServletRequest): Boolean =
+        (request.method == "GET" && request.requestURI == "/login.html") ||
+            (request.method == "POST" && request.requestURI == "/login")
+
+    private fun isAuthenticated(): Boolean {
+        val authentication = SecurityContextHolder.getContext().authentication ?: return false
+        return authentication.isAuthenticated && authentication !is AnonymousAuthenticationToken
     }
 }
