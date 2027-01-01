@@ -28,7 +28,6 @@ import org.springframework.security.web.csrf.CsrfFilter
 import org.springframework.security.web.csrf.CsrfToken
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler
 import org.springframework.web.filter.OncePerRequestFilter
-import org.slf4j.LoggerFactory
 
 /**
  * 단일 사용자 인증 (DESIGN.md 6).
@@ -41,7 +40,6 @@ class SecurityConfig(
     private val properties: AuthProperties,
     private val loginAttemptService: LoginAttemptService,
 ) {
-    private val log = LoggerFactory.getLogger(SecurityConfig::class.java)
 
     @Bean
     fun securityFilterChain(http: HttpSecurity, tokenRepository: PersistentTokenRepository): SecurityFilterChain = http
@@ -49,9 +47,9 @@ class SecurityConfig(
             // PWA 설치와 로그인에 필요한 정적 리소스만 열어 둔다.
             auth.requestMatchers("/login", "/login.html", "/manifest.webmanifest", "/sw.js", "/icons/**").permitAll()
             auth.requestMatchers("/actuator/health").permitAll()
-            // 패스키 로그인 엔드포인트는 인증 없이 접근 가능해야 한다.
-            auth.requestMatchers("/webauthn/authenticate", "/webauthn/authentication").permitAll()
-            // 패스키 등록 엔드포인트는 anyRequest().authenticated() 가 인증을 요구한다.
+            // 패스키 로그인 옵션과 인증 완료는 로그아웃 상태에서 호출한다.
+            auth.requestMatchers("/webauthn/authenticate/options", "/login/webauthn").permitAll()
+            // 패스키 등록(/webauthn/register/options, /webauthn/register)은 인증된 사용자만 쓴다.
             auth.anyRequest().authenticated()
         }
         .formLogin { form ->
@@ -62,7 +60,6 @@ class SecurityConfig(
                 .permitAll()
         }
         .webAuthn { webAuthn ->
-            log.info("WebAuthn configurer invoked with rpId={}", properties.rpId)
             webAuthn.rpId(properties.rpId)
                 .allowedOrigins(*properties.allowedOrigins.toTypedArray())
                 .rpName("ledger-memo")
@@ -86,17 +83,8 @@ class SecurityConfig(
         }
         // CsrfToken 은 지연 생성이라 누군가 읽어야 응답에 쿠키가 실린다.
         .addFilterAfter(CsrfCookieFilter(), UsernamePasswordAuthenticationFilter::class.java)
-        // 디버그: WebAuthn 요청 시 인증 상태 로그 (SecurityContextHolderFilter 이후)
-        .addFilterAfter(object : OncePerRequestFilter() {
-            override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
-                if (request.requestURI.startsWith("/webauthn")) {
-                    val auth = SecurityContextHolder.getContext().authentication
-                    log.debug("webauthn: uri={} method={} auth={} authenticated={}", request.requestURI, request.method, auth?.name, auth?.isAuthenticated)
-                    log.debug("webauthn: filter chain continues")
-                }
-                chain.doFilter(request, response)
-            }
-        }, org.springframework.security.web.context.SecurityContextHolderFilter::class.java)
+        // 패스키 로그인 실패도 비밀번호 로그인과 같은 실패 제한에 포함한다.
+        .addFilterBefore(PasskeyRateLimitFilter(loginAttemptService), UsernamePasswordAuthenticationFilter::class.java)
         // 로그인한 상태에서 로그인 페이지/로그인 요청이 오면 CSRF 검사 전에 첫 화면으로 보낸다.
         // 로그인 성공 때 CSRF 토큰이 갈리므로 이미 로그인한 탭의 로그인 폼은 토큰이 맞지 않는다.
         .addFilterBefore(AlreadyAuthenticatedLoginFilter(), CsrfFilter::class.java)
@@ -183,6 +171,40 @@ class CsrfCookieFilter : OncePerRequestFilter() {
         (request.getAttribute(CsrfToken::class.java.name) as? CsrfToken)?.token
         filterChain.doFilter(request, response)
     }
+}
+
+/**
+ * 패스키 로그인 실패를 비밀번호 로그인과 같은 실패 카운터에 넣는다 (DESIGN.md 6).
+ *
+ * WebAuthn 인증은 Spring Security 필터가 직접 처리하므로 실패 핸들러를 끼울 자리가 없다.
+ * 이 필터가 앞에서 차단 여부를 보고, 뒤에서 응답 상태를 보고 성공/실패를 기록한다.
+ */
+class PasskeyRateLimitFilter(
+    private val loginAttemptService: LoginAttemptService,
+) : OncePerRequestFilter() {
+
+    override fun doFilterInternal(
+        request: HttpServletRequest,
+        response: HttpServletResponse,
+        filterChain: FilterChain,
+    ) {
+        if (request.method != "POST" || request.requestURI != "/login/webauthn") {
+            filterChain.doFilter(request, response)
+            return
+        }
+        val key = passkeyKey(request)
+        if (loginAttemptService.isBlocked(key)) {
+            response.sendError(HttpStatus.TOO_MANY_REQUESTS.value(), "너무 많이 시도했습니다. 잠시 후 다시 시도하세요.")
+            return
+        }
+        filterChain.doFilter(request, response)
+        when {
+            response.status == HttpStatus.UNAUTHORIZED.value() -> loginAttemptService.recordFailure(key)
+            response.status in 200..299 -> loginAttemptService.recordSuccess(key)
+        }
+    }
+
+    private fun passkeyKey(request: HttpServletRequest): String = "${request.remoteAddr}|passkey"
 }
 
 /**
