@@ -131,6 +131,26 @@
     color: rgba(255, 255, 255, .55); font-size: 13px;
   }
 
+  /* 앱 안 카메라. 외부 카메라 앱을 다녀오면 Android Chrome 이 페이지를 리로드해 촬영 결과를
+     잃는 경우가 있어, 촬영 버튼은 이 미리보기에서 프레임을 잡는다. */
+  .camera {
+    position: fixed; inset: 0; z-index: 45;
+    background: #000;
+    display: flex; flex-direction: column;
+  }
+  .camera[hidden] { display: none; }
+  .camera video {
+    flex: 1; width: 100%; min-height: 0;
+    object-fit: contain; background: #000;
+  }
+  .camera-bar {
+    display: flex; gap: 8px;
+    padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+    background: #000;
+  }
+  .camera-bar button { flex: 1; }
+  .camera-bar .wide { flex: 1.6; }
+
   h2.date { font-size: 13px; color: var(--muted); margin: 16px 0 6px; font-weight: 600; }
   .empty { color: var(--muted); text-align: center; padding: 32px 0; }
   /* 목록 페이지 이동. 한 화면에 50건씩 서버가 나눠 주므로 남은 페이지를 여기서 넘긴다. */
@@ -151,12 +171,13 @@
   #toast {
     position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
     background: #111; color: #fff; padding: 10px 16px; border-radius: 999px;
-    font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20;
+    font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 50;
   }
   #toast.show { opacity: .92; }
   #queued { font-size: 12px; color: var(--warn); margin-top: 6px; }
-  .thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
   .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+  .thumb-processing { font-size: 12px; color: var(--muted); }
   /* 첨부 사진의 시각 후보. 기록의 시각은 하나이므로 후보를 모두 한 묶음의 라디오로 둔다. */
   .time-choice { margin-top: 10px; }
   .time-choice-title { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
@@ -294,10 +315,12 @@
       <button class="primary wide" id="btn-save">저장</button>
     </div>
     <!--
-      capture 가 있으면 카메라만 열리고 갤러리를 고를 수 없다. 즉석 촬영은 그대로 두고,
-      이미 찍어둔 사진을 넣는 경로를 따로 뒀다.
+      촬영은 앱 안 미리보기(getUserMedia)로 찍는다. 외부 카메라 앱을 다녀오면 Android Chrome 이
+      페이지를 리로드해 촬영 결과를 잃는 경우가 있기 때문이다. 이 입력은 카메라를 열 수 없거나
+      권한이 거부됐을 때의 폴백이고, 카메라는 한 장씩만 찍으므로 multiple 은 걸지 않는다.
+      갤러리는 이미 찍어둔 사진을 여러 장 고를 수 있게 남겨 둔다.
     -->
-    <input type="file" id="photo-camera" accept="image/*" capture="environment" multiple hidden>
+    <input type="file" id="photo-camera" accept="image/*" capture="environment" hidden>
     <input type="file" id="photo-gallery" accept="image/*" multiple hidden>
     <div class="thumbs" id="pending-thumbs"></div>
     <!-- 첨부한 사진의 시각을 기록 시각으로 쓸지 고른다. 후보가 사진 수만큼 늘지만 기록의
@@ -352,6 +375,15 @@
 <div id="viewer" class="viewer" hidden>
   <img id="viewer-img" alt="첨부 사진">
   <div class="viewer-hint">탭하면 닫힙니다</div>
+</div>
+
+<!-- 앱 안 카메라 미리보기. 외부 카메라 앱 전환으로 인한 페이지 리로드를 피한다. -->
+<div id="camera" class="camera" hidden>
+  <video id="camera-video" autoplay playsinline muted></video>
+  <div class="camera-bar">
+    <button type="button" class="ghost" id="camera-cancel">취소</button>
+    <button type="button" class="primary wide" id="camera-shutter" disabled>촬영</button>
+  </div>
 </div>
 
 <div id="toast"></div>

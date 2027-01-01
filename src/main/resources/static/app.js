@@ -10,6 +10,7 @@
 const PARSE_DEBOUNCE_MS = 300;
 const QUEUE_KEY = 'ledger-memo.queue';
 const THUMB_MAX_EDGE = 320;
+const CAMERA_MAX_EDGE = 4096;
 /** 업로드 한도. spring.servlet.multipart.max-file-size 와 맞춘다 (application.yml). */
 const UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
 /**
@@ -42,6 +43,14 @@ let selectedTimeKey = null;
 let pendingCreate = null;
 let parseTimer = null;
 let lastParsed = null;
+/** 사진 처리 중인 파일 수. 처리 중에는 저장을 막아 사진이 빠진 기록이 저장되지 않게 한다. */
+let processingPhotos = 0;
+/** 저장 요청 진행 여부. */
+let saving = false;
+/** 앱 안 카메라 열기 요청 번호. 닫거나 다시 열면 이전 비동기 요청을 무효로 만든다. */
+let cameraToken = 0;
+/** 앱 안 카메라의 미디어 스트림. */
+let cameraStream = null;
 
 // --- 공통 -------------------------------------------------------------------
 
@@ -463,7 +472,7 @@ function readExifDate(bytes, start) {
  * 처리에 실패한 파일은 건너뛰고 토스트로 알린다. 목록을 전역에 바로 쌓지 않는 이유는
  * 작성 화면의 대기 사진이 상세 기록에 붙는 일을 막기 위해서다.
  */
-async function preparePhotos(files) {
+async function preparePhotos(files, options = {}) {
   const photos = [];
   for (const file of files) {
     try {
@@ -479,8 +488,8 @@ async function preparePhotos(files) {
         blob: full.blob,
         name: full.name,
         thumb,
-        // 촬영 시각(EXIF). 기록 시각을 고르는 후보가 된다. 없으면 null.
-        shotAt,
+        // 촬영 시각(EXIF). 없으면 앱 안 카메라가 넘긴 촬영 시각을 쓰고, 그것도 없으면 null.
+        shotAt: shotAt || options.shotAt || null,
       });
     } catch (error) {
       toast(`사진을 처리하지 못했습니다: ${error.message}`);
@@ -490,11 +499,25 @@ async function preparePhotos(files) {
 }
 
 /** 방금 처리한 사진을 작성 화면의 대기 목록에 더한다. 처리된 장수를 돌려준다. */
-async function addPhotos(files) {
-  const photos = await preparePhotos(files);
-  pendingPhotos.push(...photos);
+async function addPhotos(files, options = {}) {
+  if (files.length === 0) return 0;
+  processingPhotos += files.length;
   renderPendingThumbs();
-  return photos.length;
+  updateSaveButton();
+  try {
+    const photos = await preparePhotos(files, options);
+    pendingPhotos.push(...photos);
+    return photos.length;
+  } finally {
+    processingPhotos -= files.length;
+    renderPendingThumbs();
+    updateSaveButton();
+  }
+}
+
+/** 처리 중인 사진이 있으면 저장 버튼을 잠근다. 사진 없이 기록만 저장되는 경합을 막는다. */
+function updateSaveButton() {
+  $('btn-save').disabled = saving || processingPhotos > 0;
 }
 
 function renderPendingThumbs() {
@@ -510,6 +533,12 @@ function renderPendingThumbs() {
     };
     container.appendChild(img);
   });
+  if (processingPhotos > 0) {
+    const processing = document.createElement('span');
+    processing.className = 'thumb-processing';
+    processing.textContent = '사진 처리 중...';
+    container.appendChild(processing);
+  }
   renderTimeChoices();
 }
 
@@ -618,6 +647,144 @@ async function uploadPhotos(entryId, photos) {
   return { uploaded, failed };
 }
 
+// --- 앱 안 카메라 -----------------------------------------------------------
+
+/** 카메라 스트림을 끊는다. 미리보기 요소는 그대로 두고 srcObject 만 비운다. */
+function stopCameraStream() {
+  if (cameraStream) {
+    cameraStream.getTracks().forEach((track) => track.stop());
+    cameraStream = null;
+  }
+  const video = $('camera-video');
+  if (video) video.srcObject = null;
+}
+
+/** 앱 안 카메라 미리보기를 닫고 스트림을 정리한다. */
+function closeCamera() {
+  cameraToken += 1;
+  stopCameraStream();
+  $('camera').hidden = true;
+  $('camera-shutter').disabled = true;
+}
+
+/**
+ * 촬영 버튼. 카메라를 앱 안 미리보기로 연다.
+ *
+ * Android Chrome 은 외부 카메라 앱을 다녀오는 동안 페이지를 리로드해 촬영 결과를 잃는 경우가
+ * 있어, 기기 카메라 앱을 거치지 않는다. getUserMedia 를 쓸 수 없거나 권한이 거부되면 기존
+ * 기기 카메라 입력으로 폴백한다.
+ */
+async function openCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('photo-camera').click();
+    return;
+  }
+
+  stopCameraStream();
+  const token = ++cameraToken;
+  const overlay = $('camera');
+  const video = $('camera-video');
+  const shutter = $('camera-shutter');
+  shutter.disabled = true;
+  overlay.hidden = false;
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 4032 },
+        height: { ideal: 3024 },
+      },
+      audio: false,
+    });
+    // 여는 사이에 취소했거나 다시 열었으면 이 스트림은 버린다.
+    if (token !== cameraToken) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    cameraStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    if (token !== cameraToken) return;
+    shutter.disabled = false;
+  } catch (error) {
+    if (token !== cameraToken) return;
+    closeCamera();
+    console.debug('앱 안 카메라를 열지 못해 기기 카메라로 전환합니다', error);
+    $('photo-camera').click();
+  }
+}
+
+/**
+ * 카메라에서 사진 한 장을 만든다.
+ *
+ * ImageCapture 로 원본 해상도 촬영을 먼저 시도하고, 지원하지 않거나 실패하면 미리보기
+ * 프레임을 캔버스에 그려 JPEG 로 만든다.
+ */
+async function captureCameraPhoto(video, stream) {
+  const track = stream?.getVideoTracks()[0];
+  if (track && 'ImageCapture' in window) {
+    try {
+      const blob = await new ImageCapture(track).takePhoto();
+      // 브라우저가 디코딩하기 어려운 형식(HEIC 등)이 오면 미리보기 프레임으로 대체한다.
+      const type = (blob?.type || '').toLowerCase();
+      if (blob && blob.size > 0
+        && (!type || type === 'image/jpeg' || type === 'image/jpg' || type === 'image/png' || type === 'image/webp')) {
+        return blob;
+      }
+    } catch (error) {
+      console.debug('ImageCapture 실패, 미리보기 프레임을 씁니다', error);
+    }
+  }
+
+  if (!video.videoWidth || !video.videoHeight) {
+    throw new Error('카메라 화면이 준비되지 않았습니다');
+  }
+  const scale = Math.min(1, CAMERA_MAX_EDGE / Math.max(video.videoWidth, video.videoHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('캔버스를 만들지 못했습니다');
+  context.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error('이미지를 만들지 못했습니다'))),
+      'image/jpeg',
+      0.92,
+    );
+  });
+}
+
+/** 미리보기에서 사진을 찍어 대기 목록에 붙인다. */
+async function onCameraShutter() {
+  const shutter = $('camera-shutter');
+  if (shutter.disabled) return;
+
+  const token = cameraToken;
+  shutter.disabled = true;
+  try {
+    const capturedAt = new Date().toISOString();
+    const blob = await captureCameraPhoto($('camera-video'), cameraStream);
+    if (token !== cameraToken) return;
+    if (!blob) {
+      toast('사진을 저장하지 못했습니다');
+      shutter.disabled = false;
+      return;
+    }
+    const type = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+    const extension = type === 'image/png' ? 'png' : 'jpg';
+    const file = new File([blob], `camera-${Date.now()}.${extension}`, { type });
+    closeCamera();
+    // 캔버스로 만든 사진은 EXIF 촬영 시각이 없으므로 지금 찍은 시각을 넘긴다.
+    await addPhotos([file], { shotAt: capturedAt });
+  } catch (error) {
+    if (token !== cameraToken) return;
+    toast(`사진을 처리하지 못했습니다: ${error.message}`);
+    shutter.disabled = false;
+  }
+}
+
 // --- 클립보드 이미지 --------------------------------------------------------
 
 /**
@@ -691,7 +858,11 @@ function createKeyFor(body) {
 
 async function save() {
   // 단축키를 연달아 눌렀을 때 두 번 저장하지 않는다. 저장 버튼도 같은 상태를 쓴다.
-  if ($('btn-save').disabled) return;
+  if (saving) return;
+  if (processingPhotos > 0) {
+    toast('사진 처리 중입니다. 잠시 후 다시 시도해 주세요');
+    return;
+  }
 
   const text = $('line').value.trim();
   if (!text && pendingPhotos.length === 0) {
@@ -699,7 +870,8 @@ async function save() {
     return;
   }
 
-  $('btn-save').disabled = true;
+  saving = true;
+  updateSaveButton();
   let created = null;
   try {
     const body = { rawText: text || null, attachmentOnly: !text };
@@ -742,7 +914,8 @@ async function save() {
       toast(`저장 실패: ${error.message}`);
     }
   } finally {
-    $('btn-save').disabled = false;
+    saving = false;
+    updateSaveButton();
   }
 }
 
@@ -1502,16 +1675,26 @@ function init() {
   });
   $('btn-save').onclick = save;
 
-  // 촬영은 카메라를 바로 열고(capture), 갤러리는 기기의 선택 화면을 띄운다.
+  // 촬영은 앱 안 미리보기로 찍고, 갤러리는 기기의 선택 화면을 띄운다.
   $('btn-copy-journal').onclick = () => copyJournal(lastParsed && lastParsed.journal);
-  $('btn-camera').onclick = () => $('photo-camera').click();
+  $('btn-camera').onclick = openCamera;
   $('btn-gallery').onclick = () => $('photo-gallery').click();
+  $('camera-cancel').onclick = closeCamera;
+  $('camera-shutter').onclick = onCameraShutter;
   ['photo-camera', 'photo-gallery'].forEach((id) => {
     $(id).onchange = (event) => {
-      addPhotos([...event.target.files]);
+      const files = [...event.target.files];
       // 같은 파일을 다시 골라도 change 가 나도록 비운다.
       event.target.value = '';
+      addPhotos(files);
     };
+  });
+  // 앱을 벗어나면 카메라 스트림을 정리한다.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && !$('camera').hidden) closeCamera();
+  });
+  window.addEventListener('pagehide', () => {
+    if (!$('camera').hidden) closeCamera();
   });
   // PC 에서 스크린샷을 찍어 바로 붙여넣을 수 있게 한다. 작성 화면과 상세에서만 받는다.
   document.addEventListener('paste', onPaste);
@@ -1542,7 +1725,10 @@ function init() {
   $('viewer').onclick = closeViewer;
   // 폰에서 뒤로가기로 닫히길 기대하는 동작에 맞춘다.
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeViewer();
+    if (event.key === 'Escape') {
+      closeViewer();
+      if (!$('camera').hidden) closeCamera();
+    }
   });
 
   $('detail-close').onclick = closeDetail;
