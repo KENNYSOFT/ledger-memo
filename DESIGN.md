@@ -405,6 +405,10 @@ A1 단일 호스트, **Podman** 컨테이너 2개. **Compose 도 Quadlet 도 쓰
   `KotlinReflectionInternalError: Unresolved class` 로 응답 직렬화가 실패한다.
   `KotlinCollectionsRuntimeHints` 로 등록하고, 응답 DTO 에서는 `ArrayList(...)` 로 감싸
   애초에 만들지 않는다.
+- 🚨 **Spring Security WebAuthn 필터의 Jackson DTO 도 native 에서 리플렉션 힌트가 필요하다.**
+  Spring AOT 가 이 경로를 분석하지 않아 옵션 응답이 모든 필드를 잃고 `{}` 로 나온다.
+  `WebAuthnRuntimeHints` 가 Spring Security WebAuthn DTO, Jackson mixin, WebAuthn4J 데이터
+  모델을 등록한다.
 - **위 부류의 결함은 JVM 테스트로 잡히지 않는다.** JVM 에는 메타데이터가 그대로 있어 CI 가
   전부 통과하고 native 바이너리에서만 터진다. 그래서 CI 의 native job 은 빌드만 하지 않고
   **바이너리를 실제로 띄워 로그인·저장·조회까지 왕복**한다 (7.6).

@@ -40,5 +40,5 @@ class FlywayExceptionRuntimeHints : RuntimeHintsRegistrar {
 }
 
 @Configuration(proxyBeanMethods = false)
-@ImportRuntimeHints(FlywayExceptionRuntimeHints::class, KotlinCollectionsRuntimeHints::class)
+@ImportRuntimeHints(FlywayExceptionRuntimeHints::class, KotlinCollectionsRuntimeHints::class, WebAuthnRuntimeHints::class)
 class NativeHintsConfig

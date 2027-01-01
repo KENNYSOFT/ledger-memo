@@ -79,6 +79,21 @@ CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIES" -c "$COOKIES" "$BASE
 CSRF=$(awk '/XSRF-TOKEN/ { print $7 }' "$COOKIES" | head -1)
 [ -n "$CSRF" ] || fail "로그인 후 CSRF 쿠키가 없다"
 
+# 패스키 옵션은 Spring Security WebAuthn 필터가 자기 Jackson 매퍼로 직렬화한다. native
+# 리플렉션 힌트가 빠지면 200 이지만 본문이 {} 가 되어 브라우저가 challenge 를 찾지 못한다.
+REG_OPTS=$(curl -sf -b "$COOKIES" -H "X-XSRF-TOKEN: $CSRF" -X POST "$BASE/webauthn/register/options") \
+  || fail "패스키 등록 옵션 요청이 실패했다"
+echo "$REG_OPTS" | grep -q '"challenge"' \
+  || fail "패스키 등록 옵션에 challenge 가 없다: $REG_OPTS"
+echo "$REG_OPTS" | grep -q '"pubKeyCredParams"' \
+  || fail "패스키 등록 옵션에 pubKeyCredParams 가 없다: $REG_OPTS"
+AUTH_OPTS=$(curl -sf -b "$COOKIES" -H "X-XSRF-TOKEN: $CSRF" -X POST "$BASE/webauthn/authenticate/options") \
+  || fail "패스키 로그인 옵션 요청이 실패했다"
+echo "$AUTH_OPTS" | grep -q '"challenge"' \
+  || fail "패스키 로그인 옵션에 challenge 가 없다: $AUTH_OPTS"
+echo "$AUTH_OPTS" | grep -q '"rpId"' \
+  || fail "패스키 로그인 옵션에 rpId 가 없다: $AUTH_OPTS"
+
 # 태그가 없는 저장이 핵심 회귀 지점이다. 응답의 빈 태그 목록이 EmptyList 로 만들어지면
 # native 에서 직렬화가 깨진다.
 CREATED=$(curl -sf -b "$COOKIES" -H 'Content-Type: application/json' -H "X-XSRF-TOKEN: $CSRF" \
