@@ -384,7 +384,7 @@
   // --- Passkey registration ---
   document.getElementById('btn-register-passkey').addEventListener('click', async function () {
     try {
-      const optsRes = await fetch('/webauthn/register', { method: 'POST', headers: { 'X-XSRF-TOKEN': readCsrf() } });
+      const optsRes = await fetch('/webauthn/register', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': readCsrf() } });
       if (!optsRes.ok) { alert('패스키 등록 옵션 요청 실패'); return; }
       const opts = await optsRes.json();
       opts.challenge = base64UrlToBuf(opts.challenge);

@@ -93,7 +93,7 @@
   // --- Passkey login ---
   document.getElementById('passkeyLogin').addEventListener('click', async function () {
     try {
-      const optsRes = await fetch('/webauthn/authenticate', { method: 'POST', headers: { 'X-XSRF-TOKEN': readCsrf() } });
+      const optsRes = await fetch('/webauthn/authenticate', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': readCsrf() } });
       if (!optsRes.ok) { alert('패스키 인증 옵션 요청 실패'); return; }
       const opts = await optsRes.json();
       opts.challenge = base64UrlToBuf(opts.challenge);
