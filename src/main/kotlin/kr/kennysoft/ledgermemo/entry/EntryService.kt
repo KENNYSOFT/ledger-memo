@@ -117,10 +117,12 @@ class EntryService(
         }
 
         val parsed = parse(request.rawText)
+        // 원문에 적힌 날짜/시각이 우선한다. 요청 값은 원문이 정하지 않은 부분만 채운다
+        // (첨부 사진의 촬영 시각이나 파일 시각으로 기록 시각을 정하는 경로).
+        val occurredOn = if (parsed.dateSpecified) parsed.occurredOn else request.occurredOn ?: parsed.occurredOn
+        ensureNotFuture(occurredOn)
         val entry = Entry(
-            // 원문에 적힌 날짜/시각이 우선한다. 요청 값은 원문이 정하지 않은 부분만 채운다
-            // (첨부 사진의 촬영 시각이나 파일 시각으로 기록 시각을 정하는 경로).
-            occurredOn = if (parsed.dateSpecified) parsed.occurredOn else request.occurredOn ?: parsed.occurredOn,
+            occurredOn = occurredOn,
             occurredAt = parsed.occurredAt
                 ?: request.occurredAt
                 ?: if (fillMissingTime) LocalTime.now(clock).withSecond(0).withNano(0) else null,
@@ -141,7 +143,10 @@ class EntryService(
     @Transactional
     fun patch(id: Long, request: EntryPatchRequest): EntryDetailResponse {
         val entry = get(id)
-        request.occurredOn?.let { entry.occurredOn = it }
+        request.occurredOn?.let {
+            ensureNotFuture(it)
+            entry.occurredOn = it
+        }
         request.occurredAt?.let { entry.occurredAt = it }
         request.totalAmount?.let { entry.totalAmount = it }
         request.headcount?.let { entry.headcount = it }
@@ -201,6 +206,13 @@ class EntryService(
         entry.memo = parsed.memo
         applyParsed(entry, parsed)
         return EntryDetailResponse.from(entry)
+    }
+
+    /** 미래 날짜는 기록의 발생 날짜로 저장하지 않는다. */
+    private fun ensureNotFuture(occurredOn: LocalDate) {
+        if (occurredOn.isAfter(LocalDate.now(clock))) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "미래 날짜는 저장할 수 없다")
+        }
     }
 
     @Transactional

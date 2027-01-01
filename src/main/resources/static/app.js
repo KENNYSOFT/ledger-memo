@@ -551,7 +551,8 @@ function renderPendingThumbs() {
 function timeOptions(photos) {
   const options = [];
   photos.forEach((photo, index) => {
-    if (photo.shotAt) {
+    // 기기 시계가 어긋난 사진의 미래 촬영 시각은 기록 시각 후보로 쓰지 않는다.
+    if (photo.shotAt && new Date(photo.shotAt).getTime() <= Date.now()) {
       options.push({
         key: `${photo.id}-shot`,
         text: `사진 ${index + 1} 촬영 ${formatPhotoTime(photo.shotAt)}`,
@@ -616,6 +617,11 @@ function formatPhotoTime(iso) {
 function localDate(iso) {
   const at = new Date(iso);
   return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
+}
+
+/** 기기 시간대 기준 오늘 날짜(YYYY-MM-DD). 날짜 입력의 상한으로 쓴다. */
+function localToday() {
+  return localDate(new Date().toISOString());
 }
 
 function localTime(iso) {
@@ -1279,7 +1285,7 @@ function renderDetail() {
     ${entry.rawText ? `<div class="hint">원문: ${escapeHtml(entry.rawText)}</div>` : ''}
 
     <div class="grid2">
-      <div class="field"><label>날짜</label><input type="date" id="d-date" value="${entry.occurredOn}"></div>
+      <div class="field"><label>날짜</label><input type="date" id="d-date" max="${localToday()}" value="${entry.occurredOn}"></div>
       <div class="field"><label>시각</label><input type="time" id="d-time" value="${entry.occurredAt ? entry.occurredAt.slice(0, 5) : ''}"></div>
     </div>
     <div class="field"><label>장소</label><input id="d-place" value="${escapeHtml(entry.place || '')}"></div>
@@ -1548,6 +1554,10 @@ function collectDetailBody() {
 
 async function saveDetail() {
   const body = collectDetailBody();
+  if (body.occurredOn && body.occurredOn > localToday()) {
+    toast('미래 날짜는 저장할 수 없습니다');
+    return;
+  }
 
   try {
     await api(`/api/entries/${detailEntry.id}`, json('PATCH', body));

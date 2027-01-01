@@ -249,6 +249,29 @@ class LineParserTests : FreeSpec({
             result.occurredOn shouldBe today
         }
 
+        "연도 없는 날짜가 미래면 가장 최근 과거의 같은 날짜로 해석한다" {
+            // given - 해가 바뀐 직후에는 12월 날짜가 올해로 해석되면 미래가 된다
+            val newYear = LocalDate.of(2027, 1, 2)
+            fun parseOn(text: String, on: LocalDate) = parser.parse(text, PersonDictionary.EMPTY, on)
+
+            // when / then
+            parseOn("12/31 택시 8100", newYear).occurredOn shouldBe LocalDate.of(2026, 12, 31)
+            parseOn("12/31 택시 8100", newYear).dateSpecified shouldBe true
+            // 오늘은 과거로 취급하지만, 내일은 작년으로 돌아간다
+            parseOn("1/2 택시 8100", newYear).occurredOn shouldBe LocalDate.of(2027, 1, 2)
+            parseOn("1/3 택시 8100", newYear).occurredOn shouldBe LocalDate.of(2026, 1, 3)
+            parseOn("8/1 택시 8100", today).occurredOn shouldBe LocalDate.of(2025, 8, 1)
+        }
+
+        "올해에 없는 2월 29일은 이전 윤년으로 해석한다" {
+            // when
+            val result = parser.parse("2/29 택시 8100", PersonDictionary.EMPTY, LocalDate.of(2027, 1, 2))
+
+            // then
+            result.occurredOn shouldBe LocalDate.of(2024, 2, 29)
+            result.dateSpecified shouldBe true
+        }
+
         "원문에 날짜가 적혔는지 구분한다" {
             // 저장할 때 원문 날짜와 첨부 사진 시각 중 어느 쪽이 우선할지 정하는 값이다.
             parse("5/31 택시 8100").dateSpecified shouldBe true

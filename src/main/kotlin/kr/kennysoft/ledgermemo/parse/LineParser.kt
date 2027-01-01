@@ -4,6 +4,7 @@ import org.springframework.stereotype.Component
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.MonthDay
 
 /**
  * 한 줄 입력 파서. 규칙은 DESIGN.md 2장 명세를 따른다.
@@ -122,6 +123,22 @@ class LineParser {
         private var expectQty = false
         private var explicitQty: Int? = null
 
+        /**
+         * 연도 없는 `M/D` 를 오늘이나 그 이전의 가장 최근 날짜로 해석한다.
+         *
+         * 1월에 `12/31` 을 적으면 올해가 아니라 작년 12월 31일이 된다. 2/29 처럼 올해에 없는
+         * 날짜는 이전 윤년까지 거슬러 올라간다. 존재하지 않는 날짜(13/45 등)는 null 이다.
+         */
+        private fun resolveMonthDay(month: Int, day: Int): LocalDate? {
+            val monthDay = runCatching { MonthDay.of(month, day) }.getOrNull() ?: return null
+            for (year in today.year downTo today.year - 8) {
+                val candidate = runCatching { monthDay.atYear(year) }.getOrNull() ?: continue
+                // MonthDay.atYear 은 2/29 처럼 그 해에 없는 날짜를 말일로 당기므로 일까지 확인한다.
+                if (candidate.dayOfMonth == day && !candidate.isAfter(today)) return candidate
+            }
+            return null
+        }
+
         fun memo(): String? = memoParts.joinToString(" ").takeIf { it.isNotBlank() }
 
         fun consume(token: String) {
@@ -151,9 +168,7 @@ class LineParser {
 
             // 형식은 맞지만 값이 범위를 벗어나면(13/45 등) 인식하지 않고 품목명으로 흘려보낸다.
             DATE.matchEntire(token)?.let { m ->
-                val parsed = runCatching {
-                    LocalDate.of(today.year, m.groupValues[1].toInt(), m.groupValues[2].toInt())
-                }.getOrNull()
+                val parsed = resolveMonthDay(m.groupValues[1].toInt(), m.groupValues[2].toInt())
                 if (parsed != null) {
                     date = parsed
                     return

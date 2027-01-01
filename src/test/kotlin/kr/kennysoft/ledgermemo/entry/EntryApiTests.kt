@@ -89,6 +89,28 @@ class EntryApiTests(mockMvc: MockMvc) : FreeSpec({
             }.andExpect { status { isBadRequest() } }
         }
 
+        "미래 날짜로 기록을 만들 수 없다" {
+            mockMvc.post("/api/entries") {
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"rawText":"택시 8100","occurredOn":"2999-12-31"}"""
+                with(loggedIn)
+                with(csrf())
+            }.andExpect { status { isBadRequest() } }
+        }
+
+        "미래 날짜로 기록을 수정할 수 없다" {
+            // given
+            val id = createEntry("택시 8100")
+
+            // when / then
+            mockMvc.patch("/api/entries/$id") {
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"occurredOn":"2999-12-31"}"""
+                with(loggedIn)
+                with(csrf())
+            }.andExpect { status { isBadRequest() } }
+        }
+
         "상태를 완료로 바꾸고 되돌린다" {
             // given
             val id = createEntry("택시 8100")
