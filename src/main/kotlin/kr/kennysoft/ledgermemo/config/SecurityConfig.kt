@@ -47,6 +47,10 @@ class SecurityConfig(
             // PWA 설치와 로그인에 필요한 정적 리소스만 열어 둔다.
             auth.requestMatchers("/login", "/login.html", "/manifest.webmanifest", "/sw.js", "/icons/**").permitAll()
             auth.requestMatchers("/actuator/health").permitAll()
+            // 패스키 로그인 엔드포인트는 인증 없이 접근 가능해야 한다.
+            auth.requestMatchers("/webauthn/authenticate", "/webauthn/authentication").permitAll()
+            // 패스키 등록 엔드포인트는 인증된 사용자만 접근 가능하다.
+            auth.requestMatchers("/webauthn/register", "/webauthn/registration").authenticated()
             auth.anyRequest().authenticated()
         }
         .formLogin { form ->
