@@ -49,8 +49,6 @@ class SecurityConfig(
             auth.requestMatchers("/actuator/health").permitAll()
             // 패스키 로그인 엔드포인트는 인증 없이 접근 가능해야 한다.
             auth.requestMatchers("/webauthn/authenticate", "/webauthn/authentication").permitAll()
-            // 패스키 등록 엔드포인트는 인증된 사용자만 접근 가능하다.
-            auth.requestMatchers("/webauthn/register", "/webauthn/registration").authenticated()
             auth.anyRequest().authenticated()
         }
         .formLogin { form ->
