@@ -6,7 +6,7 @@
 
 CREATE TABLE ledger_memo.user_entities
 (
-    id           VARCHAR(255) NOT NULL,
+    id           VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     name         VARCHAR(255) NOT NULL,
     display_name VARCHAR(255) NULL,
     PRIMARY KEY (id),
@@ -15,8 +15,8 @@ CREATE TABLE ledger_memo.user_entities
 
 CREATE TABLE ledger_memo.user_credentials
 (
-    credential_id                VARCHAR(1024) NOT NULL,
-    user_entity_user_id          VARCHAR(255)  NOT NULL,
+    credential_id                VARCHAR(1024) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    user_entity_user_id          VARCHAR(255)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     public_key                   MEDIUMBLOB    NOT NULL,
     signature_count              BIGINT,
     uv_initialized               BOOLEAN,
