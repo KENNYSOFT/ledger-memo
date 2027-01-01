@@ -94,6 +94,15 @@ class SecurityConfig(
                 chain.doFilter(request, response)
             }
         }, org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter::class.java)
+        // 디버그: 모든 요청의 필터 체인 로그
+        .addFilterAfter(object : OncePerRequestFilter() {
+            override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
+                if (request.requestURI.startsWith("/webauthn")) {
+                    println("DEBUG filterchain: uri=${request.requestURI} filters=${chain.javaClass.simpleName}")
+                }
+                chain.doFilter(request, response)
+            }
+        }, org.springframework.security.web.access.intercept.AuthorizationFilter::class.java)
         // 로그인한 상태에서 로그인 페이지/로그인 요청이 오면 CSRF 검사 전에 첫 화면으로 보낸다.
         // 로그인 성공 때 CSRF 토큰이 갈리므로 이미 로그인한 탭의 로그인 폼은 토큰이 맞지 않는다.
         .addFilterBefore(AlreadyAuthenticatedLoginFilter(), CsrfFilter::class.java)
