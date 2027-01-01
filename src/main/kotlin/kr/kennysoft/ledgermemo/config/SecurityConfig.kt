@@ -9,7 +9,6 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.http.HttpStatus
 import org.springframework.security.authentication.AnonymousAuthenticationToken
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
-import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.core.userdetails.User
 import org.springframework.security.core.userdetails.UserDetailsService
@@ -37,7 +36,6 @@ import org.springframework.web.filter.OncePerRequestFilter
  * 재배포에도 살아남게 한다.
  */
 @Configuration
-@EnableWebSecurity
 class SecurityConfig(
     private val properties: AuthProperties,
     private val loginAttemptService: LoginAttemptService,
@@ -51,6 +49,8 @@ class SecurityConfig(
             auth.requestMatchers("/actuator/health").permitAll()
             // 패스키 로그인 엔드포인트는 인증 없이 접근 가능해야 한다.
             auth.requestMatchers("/webauthn/authenticate", "/webauthn/authentication").permitAll()
+            // WebAuthn 등록 엔드포인트 디버그: permitAll 로 열어 WebAuthn 필터가 실행되는지 확인
+            auth.requestMatchers("/webauthn/register", "/webauthn/registration").permitAll()
             auth.anyRequest().authenticated()
         }
         .formLogin { form ->
@@ -60,11 +60,12 @@ class SecurityConfig(
                 .failureHandler(failureHandler())
                 .permitAll()
         }
-        .webAuthn(org.springframework.security.config.Customizer { webAuthn ->
+        .webAuthn { webAuthn ->
+            println("WebAuthn configurer invoked with rpId=${properties.rpId}")
             webAuthn.rpId(properties.rpId)
                 .allowedOrigins(*properties.allowedOrigins.toTypedArray())
                 .rpName("ledger-memo")
-        })
+        }
         .logout { logout ->
             logout.logoutUrl("/logout")
                 .logoutSuccessUrl("/login.html")
