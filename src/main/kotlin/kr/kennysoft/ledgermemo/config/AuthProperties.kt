@@ -16,4 +16,10 @@ data class AuthProperties(
 
     /** remember-me 토큰 서명 키. */
     val rememberMeKey: String,
+
+    /** WebAuthn Relying Party ID (도메인). */
+    val rpId: String = "memo.kennysoft.kr",
+
+    /** WebAuthn 허용 origin 목록. */
+    val allowedOrigins: List<String> = listOf("https://memo.kennysoft.kr"),
 )

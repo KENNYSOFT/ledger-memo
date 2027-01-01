@@ -55,6 +55,10 @@
   <button type="submit">로그인</button>
 </form>
 
+<div style="margin-top:16px; text-align:center;">
+  <button type="button" id="passkeyLogin" style="background:#374151;">패스키로 로그인</button>
+</div>
+
 <script>
   // Spring Security 가 내려준 CSRF 쿠키를 폼에 실어 보낸다.
   // 로그인 성공 시 다른 탭에서 토큰이 바뀔 수 있으므로 제출 직전에 다시 읽는다.
@@ -69,6 +73,62 @@
     if (token) csrfInput.value = token;
   });
   if (location.search.indexOf('error') !== -1) document.getElementById('error').hidden = false;
+
+  // --- Base64URL helpers ---
+  function bufToBase64Url(buf) {
+    const bytes = new Uint8Array(buf);
+    let str = '';
+    for (const b of bytes) str += String.fromCharCode(b);
+    return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function base64UrlToBuf(b64url) {
+    const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = '='.repeat((4 - b64.length % 4) % 4);
+    const str = atob(b64 + pad);
+    const buf = new Uint8Array(str.length);
+    for (let i = 0; i < str.length; i++) buf[i] = str.charCodeAt(i);
+    return buf.buffer;
+  }
+
+  // --- Passkey login ---
+  document.getElementById('passkeyLogin').addEventListener('click', async function () {
+    try {
+      const optsRes = await fetch('/webauthn/authenticate', { method: 'POST', headers: { 'X-XSRF-TOKEN': readCsrf() } });
+      if (!optsRes.ok) { alert('패스키 인증 옵션 요청 실패'); return; }
+      const opts = await optsRes.json();
+      opts.challenge = base64UrlToBuf(opts.challenge);
+      if (opts.allowCredentials) {
+        opts.allowCredentials = opts.allowCredentials.map(function (c) {
+          return Object.assign({}, c, { id: base64UrlToBuf(c.id) });
+        });
+      }
+      const cred = await navigator.credentials.get({ publicKey: opts });
+      const body = {
+        id: cred.id,
+        rawId: bufToBase64Url(cred.rawId),
+        type: cred.type,
+        response: {
+          authenticatorData: bufToBase64Url(cred.response.authenticatorData),
+          clientDataJSON: bufToBase64Url(cred.response.clientDataJSON),
+          signature: bufToBase64Url(cred.response.signature),
+          userHandle: cred.response.userHandle ? bufToBase64Url(cred.response.userHandle) : null
+        }
+      };
+      const finishRes = await fetch('/webauthn/authentication', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': readCsrf() },
+        body: JSON.stringify(body)
+      });
+      if (finishRes.ok) {
+        window.location.href = '/';
+      } else {
+        alert('패스키 로그인 실패');
+      }
+    } catch (e) {
+      console.error(e);
+      alert('패스키 로그인 오류: ' + e.message);
+    }
+  });
 </script>
 </body>
 </html>

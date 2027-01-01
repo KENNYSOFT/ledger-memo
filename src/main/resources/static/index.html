@@ -270,6 +270,9 @@
 </header>
 
 <main>
+  <div style="text-align:right; margin-bottom:8px;">
+    <button id="btn-register-passkey" class="ghost" style="font-size:13px; padding:6px 12px;">패스키 등록</button>
+  </div>
   <section id="view-write">
     <textarea id="line" rows="3" enterkeyhint="done"
               placeholder="원조해장촌 2인세트 4.5 소주2 1.0 맥주3 1.5"></textarea>
@@ -357,6 +360,66 @@
 <datalist id="dl-categories"></datalist>
 <datalist id="dl-payments"></datalist>
 
+<script>
+  // --- Base64URL helpers ---
+  function bufToBase64Url(buf) {
+    const bytes = new Uint8Array(buf);
+    let str = '';
+    for (const b of bytes) str += String.fromCharCode(b);
+    return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function base64UrlToBuf(b64url) {
+    const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = '='.repeat((4 - b64.length % 4) % 4);
+    const str = atob(b64 + pad);
+    const buf = new Uint8Array(str.length);
+    for (let i = 0; i < str.length; i++) buf[i] = str.charCodeAt(i);
+    return buf.buffer;
+  }
+  function readCsrf() {
+    var match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : '';
+  }
+
+  // --- Passkey registration ---
+  document.getElementById('btn-register-passkey').addEventListener('click', async function () {
+    try {
+      const optsRes = await fetch('/webauthn/register', { method: 'POST', headers: { 'X-XSRF-TOKEN': readCsrf() } });
+      if (!optsRes.ok) { alert('패스키 등록 옵션 요청 실패'); return; }
+      const opts = await optsRes.json();
+      opts.challenge = base64UrlToBuf(opts.challenge);
+      opts.user.id = base64UrlToBuf(opts.user.id);
+      if (opts.excludeCredentials) {
+        opts.excludeCredentials = opts.excludeCredentials.map(function (c) {
+          return Object.assign({}, c, { id: base64UrlToBuf(c.id) });
+        });
+      }
+      const cred = await navigator.credentials.create({ publicKey: opts });
+      const body = {
+        id: cred.id,
+        rawId: bufToBase64Url(cred.rawId),
+        type: cred.type,
+        response: {
+          attestationObject: bufToBase64Url(cred.response.attestationObject),
+          clientDataJSON: bufToBase64Url(cred.response.clientDataJSON)
+        }
+      };
+      const finishRes = await fetch('/webauthn/registration', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': readCsrf() },
+        body: JSON.stringify(body)
+      });
+      if (finishRes.ok) {
+        alert('패스키 등록 완료');
+      } else {
+        alert('패스키 등록 실패');
+      }
+    } catch (e) {
+      console.error(e);
+      alert('패스키 등록 오류: ' + e.message);
+    }
+  });
+</script>
 <script src="/app.js"></script>
 </body>
 </html>

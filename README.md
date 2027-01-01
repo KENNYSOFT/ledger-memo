@@ -44,6 +44,9 @@ export LEDGER_ATTACHMENT_ROOT="$PWD/.att"
 export LEDGER_AUTH_USERNAME='dev'
 export LEDGER_AUTH_PASSWORD_HASH='{noop}dev'   # 로컬 전용. 서버에는 Argon2id 해시를 쓴다
 export LEDGER_REMEMBER_ME_KEY='local-dev-key'
+# 패스키 RP ID (기본값: memo.kennysoft.kr). 로컬 테스트 시 localhost 로 변경.
+# export LEDGER_AUTH_RP_ID='localhost'
+# export LEDGER_AUTH_ALLOWED_ORIGINS='http://localhost:8080'
 ./gradlew bootRun
 ```
 

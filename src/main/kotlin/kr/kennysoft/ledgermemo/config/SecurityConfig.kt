@@ -20,6 +20,8 @@ import org.springframework.security.web.authentication.AuthenticationFailureHand
 import org.springframework.security.web.authentication.AuthenticationSuccessHandler
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter
 import org.springframework.security.web.authentication.rememberme.JdbcTokenRepositoryImpl
+import org.springframework.security.web.webauthn.management.JdbcPublicKeyCredentialUserEntityRepository
+import org.springframework.security.web.webauthn.management.JdbcUserCredentialRepository
 import org.springframework.security.web.authentication.rememberme.PersistentTokenRepository
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository
 import org.springframework.security.web.csrf.CsrfFilter
@@ -53,6 +55,11 @@ class SecurityConfig(
                 .successHandler(successHandler())
                 .failureHandler(failureHandler())
                 .permitAll()
+        }
+        .webAuthn { webAuthn ->
+            webAuthn.rpId(properties.rpId)
+                .allowedOrigins(*properties.allowedOrigins.toTypedArray())
+                .rpName("ledger-memo")
         }
         .logout { logout ->
             logout.logoutUrl("/logout")
@@ -110,6 +117,14 @@ class SecurityConfig(
     @Bean
     fun tokenRepository(dataSource: DataSource): PersistentTokenRepository =
         JdbcTokenRepositoryImpl().apply { setDataSource(dataSource) }
+
+    @Bean
+    fun publicKeyCredentialUserEntityRepository(dataSource: DataSource): JdbcPublicKeyCredentialUserEntityRepository =
+        JdbcPublicKeyCredentialUserEntityRepository(org.springframework.jdbc.core.JdbcTemplate(dataSource))
+
+    @Bean
+    fun userCredentialRepository(dataSource: DataSource): JdbcUserCredentialRepository =
+        JdbcUserCredentialRepository(org.springframework.jdbc.core.JdbcTemplate(dataSource))
 
     private fun successHandler() = AuthenticationSuccessHandler { request, response, _ ->
         loginAttemptService.recordSuccess(clientKey(request))
