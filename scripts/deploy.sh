@@ -51,9 +51,18 @@ echo "배포 대상: $(git log -1 --format='%h %s')"
 # --- CI 확인 ----------------------------------------------------------------
 # gh 의 --jq 는 --arg 를 지원하지 않으므로 파이프로 넘긴다 (조용히 빈 결과가 되는 것을 방지).
 run_state() {
-  gh run list -R "$REPO" --limit 20 --json headSha,status,conclusion \
-    | jq -r --arg sha "$SHA" \
-        '[.[] | select(.headSha == $sha)] | if length == 0 then "none" else .[0] | "\(.status) \(.conclusion // "-")" end'
+  local output state
+  output=$(gh run list -R "$REPO" --limit 20 --json headSha,status,conclusion 2>&1) || {
+    echo "gh run list 실패: $output" >&2
+    return 1
+  }
+  state=$(echo "$output" | jq -r --arg sha "$SHA" \
+    '[.[] | select(.headSha == $sha)] | if length == 0 then "none" else .[0] | "\(.status) \(.conclusion // "-")" end' 2>&1) || {
+    echo "jq 파싱 실패: $state" >&2
+    return 1
+  }
+  [ -z "$state" ] && { echo "CI 상태가 비어 있습니다" >&2; return 1; }
+  printf '%s' "$state"
 }
 
 if [ "$WAIT_CI" -eq 1 ]; then
@@ -61,10 +70,11 @@ if [ "$WAIT_CI" -eq 1 ]; then
   i=0
   missing=0
   while :; do
-    STATE=$(run_state)
+    STATE=$(run_state) || fail "CI 상태 확인 실패. gh run list -R $REPO 로 확인하세요."
+    [ -z "$STATE" ] && fail "CI 상태가 비어 있습니다. gh run list -R $REPO 로 확인하세요."
     case "$STATE" in
       "completed success") echo "CI 통과"; break ;;
-      "completed "*)       fail "CI 가 실패했습니다 ($STATE). gh run list -R $REPO 로 확인하세요." ;;
+      "completed "*)       fail "CI 가 실패했습니다 ($STATE). gh run view $(gh run list -R $REPO --limit 1 --json databaseId --jq '.[0].databaseId') --log-failed 로 확인하세요." ;;
       none)
         # push 직후에는 GitHub 이 아직 run 을 만들지 않았을 수 있다. 여기서 바로 죽으면
         # `git push; ./scripts/deploy.sh` 를 한 번에 돌릴 수 없으므로 잠깐 기다려 준다.
