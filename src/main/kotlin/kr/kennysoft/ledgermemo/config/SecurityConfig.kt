@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.http.HttpStatus
 import org.springframework.security.authentication.AnonymousAuthenticationToken
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.core.userdetails.User
 import org.springframework.security.core.userdetails.UserDetailsService
@@ -36,6 +37,7 @@ import org.springframework.web.filter.OncePerRequestFilter
  * 재배포에도 살아남게 한다.
  */
 @Configuration
+@EnableWebSecurity
 class SecurityConfig(
     private val properties: AuthProperties,
     private val loginAttemptService: LoginAttemptService,
@@ -58,11 +60,11 @@ class SecurityConfig(
                 .failureHandler(failureHandler())
                 .permitAll()
         }
-        .webAuthn { webAuthn ->
+        .webAuthn(org.springframework.security.config.Customizer { webAuthn ->
             webAuthn.rpId(properties.rpId)
                 .allowedOrigins(*properties.allowedOrigins.toTypedArray())
                 .rpName("ledger-memo")
-        }
+        })
         .logout { logout ->
             logout.logoutUrl("/logout")
                 .logoutSuccessUrl("/login.html")
