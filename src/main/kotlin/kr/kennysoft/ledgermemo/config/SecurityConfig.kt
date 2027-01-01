@@ -28,6 +28,7 @@ import org.springframework.security.web.csrf.CsrfFilter
 import org.springframework.security.web.csrf.CsrfToken
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler
 import org.springframework.web.filter.OncePerRequestFilter
+import org.slf4j.LoggerFactory
 
 /**
  * 단일 사용자 인증 (DESIGN.md 6).
@@ -40,6 +41,7 @@ class SecurityConfig(
     private val properties: AuthProperties,
     private val loginAttemptService: LoginAttemptService,
 ) {
+    private val log = LoggerFactory.getLogger(SecurityConfig::class.java)
 
     @Bean
     fun securityFilterChain(http: HttpSecurity, tokenRepository: PersistentTokenRepository): SecurityFilterChain = http
@@ -60,7 +62,7 @@ class SecurityConfig(
                 .permitAll()
         }
         .webAuthn { webAuthn ->
-            println("WebAuthn configurer invoked with rpId=${properties.rpId}")
+            log.info("WebAuthn configurer invoked with rpId={}", properties.rpId)
             webAuthn.rpId(properties.rpId)
                 .allowedOrigins(*properties.allowedOrigins.toTypedArray())
                 .rpName("ledger-memo")
@@ -89,7 +91,8 @@ class SecurityConfig(
             override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
                 if (request.requestURI.startsWith("/webauthn")) {
                     val auth = SecurityContextHolder.getContext().authentication
-                    println("DEBUG webauthn: uri=${request.requestURI} method=${request.method} auth=${auth?.name} authenticated=${auth?.isAuthenticated}")
+                    log.debug("webauthn: uri={} method={} auth={} authenticated={}", request.requestURI, request.method, auth?.name, auth?.isAuthenticated)
+                    log.debug("webauthn: filter chain continues")
                 }
                 chain.doFilter(request, response)
             }
