@@ -84,8 +84,8 @@ class SecurityConfig(
         }
         // CsrfToken 은 지연 생성이라 누군가 읽어야 응답에 쿠키가 실린다.
         .addFilterAfter(CsrfCookieFilter(), UsernamePasswordAuthenticationFilter::class.java)
-        // 디버그: WebAuthn 요청 시 인증 상태 로그
-        .addFilterBefore(object : OncePerRequestFilter() {
+        // 디버그: WebAuthn 요청 시 인증 상태 로그 (SecurityContextHolderFilter 이후)
+        .addFilterAfter(object : OncePerRequestFilter() {
             override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
                 if (request.requestURI.startsWith("/webauthn")) {
                     val auth = SecurityContextHolder.getContext().authentication
@@ -93,16 +93,7 @@ class SecurityConfig(
                 }
                 chain.doFilter(request, response)
             }
-        }, org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter::class.java)
-        // 디버그: 모든 요청의 필터 체인 로그
-        .addFilterAfter(object : OncePerRequestFilter() {
-            override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
-                if (request.requestURI.startsWith("/webauthn")) {
-                    println("DEBUG filterchain: uri=${request.requestURI} filters=${chain.javaClass.simpleName}")
-                }
-                chain.doFilter(request, response)
-            }
-        }, org.springframework.security.web.access.intercept.AuthorizationFilter::class.java)
+        }, org.springframework.security.web.context.SecurityContextHolderFilter::class.java)
         // 로그인한 상태에서 로그인 페이지/로그인 요청이 오면 CSRF 검사 전에 첫 화면으로 보낸다.
         // 로그인 성공 때 CSRF 토큰이 갈리므로 이미 로그인한 탭의 로그인 폼은 토큰이 맞지 않는다.
         .addFilterBefore(AlreadyAuthenticatedLoginFilter(), CsrfFilter::class.java)
